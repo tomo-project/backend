@@ -8,10 +8,16 @@ import com.tomo.todo.controller.docs.TodoApiDocs;
 import com.tomo.todo.dto.request.TodoCreateRequest;
 import com.tomo.todo.dto.request.TodoUpdateRequest;
 import com.tomo.todo.dto.response.TodoDetailResponse;
+import com.tomo.todo.dto.response.TodoListResponse;
 import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.TodoFacade;
+import com.tomo.todo.service.model.TodoListSort;
+import com.tomo.todo.service.model.TodoListStatus;
+import com.tomo.todo.service.model.TodoReminderFilter;
+import com.tomo.todo.service.query.TodoListQuery;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import java.time.LocalDate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -23,6 +29,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
@@ -67,6 +74,38 @@ public class TodoController implements TodoApiDocs {
     LOG.debug("To-do 생성 완료");
 
     return CommonResponse.successWithoutData(request.getRequestId());
+  }
+
+  /**
+   * 현재 인증된 사용자의 To-do 목록을 조건·정렬·페이지네이션에 따라 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param date 조회 날짜
+   * @param status 상태 필터 (TODAY, EXPECTED)
+   * @param sort 정렬 기준 (ESTIMATED_MINUTES, PRIORITY)
+   * @param filter 알림 설정 여부 필터 (REMINDER, NO_REMINDER)
+   * @param page 페이지 번호(0부터 시작)
+   * @param size 페이지 크기
+   * @param request HTTP 요청
+   * @return To-do 목록 조회 응답
+   */
+  @Override
+  @GetMapping
+  public CommonResponse<TodoListResponse> getTodoList(
+      @AuthenticationPrincipal String userId,
+      @RequestParam(value = "date", required = false) LocalDate date,
+      @RequestParam(value = "status", required = false) TodoListStatus status,
+      @RequestParam(value = "sort", required = false) TodoListSort sort,
+      @RequestParam(value = "filter", required = false) TodoReminderFilter filter,
+      @RequestParam(value = "page", required = false) Integer page,
+      @RequestParam(value = "size", required = false) Integer size,
+      HttpServletRequest request) {
+    TodoListQuery query = new TodoListQuery(userId, date, status, sort, filter, page, size);
+    TodoListResponse response = TodoListResponse.from(todoFacade.getTodoList(query));
+
+    LOG.debug("To-do 목록 조회 완료");
+
+    return CommonResponse.success(response, request.getRequestId());
   }
 
   /**
@@ -134,7 +173,7 @@ public class TodoController implements TodoApiDocs {
       return ResponseEntity.status(TodoErrorCode.INVALID_TODO_ID.httpStatus())
           .body(ErrorResponse.from(TodoErrorCode.INVALID_TODO_ID, request.getRequestId()));
     }
-    LOG.debug("To-do 요청 경로 변수 타입 불일치");
+    LOG.debug("To-do 요청 파라미터 또는 경로 변수 타입 불일치");
     return ResponseEntity.status(CommonErrorCode.INVALID_REQUEST.httpStatus())
         .body(ErrorResponse.from(CommonErrorCode.INVALID_REQUEST, request.getRequestId()));
   }

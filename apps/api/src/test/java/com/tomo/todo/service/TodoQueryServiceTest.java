@@ -2,36 +2,49 @@ package com.tomo.todo.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.tomo.common.exception.BusinessException;
+import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.exception.TodoErrorCode;
+import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.model.TodoDetailResult;
+import com.tomo.todo.service.model.TodoListResult;
+import com.tomo.todo.service.model.TodoListSort;
+import com.tomo.todo.service.model.TodoListStatus;
+import com.tomo.todo.service.model.TodoReminderFilter;
+import com.tomo.todo.service.query.TodoListQuery;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 @ExtendWith(MockitoExtension.class)
 class TodoQueryServiceTest {
   private static final String USER_ID = "user-id";
   private static final Long TODO_ID = 1L;
 
+  @Mock private TodoRepository todoRepository;
   @Mock private TodoAccessService todoAccessService;
 
   private TodoQueryService service;
 
   @BeforeEach
   void setUp() {
-    service = new TodoQueryService(todoAccessService);
+    service = new TodoQueryService(todoRepository, todoAccessService);
   }
 
   @Test
@@ -104,5 +117,123 @@ class TodoQueryServiceTest {
             BusinessException.class,
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_VIEW_FORBIDDEN));
+  }
+
+  @Test
+  @DisplayName("목록 조회 조건이 미전달되면 기본 페이지(0, 20)와 생성일시 최신순 쿼리로 조회한다")
+  void returnsTodoListWithDefaultSortAndPagination() {
+    // given
+    Todo todo =
+        Todo.create(
+            USER_ID,
+            "자료구조 2장 학습",
+            "전공",
+            TodoPriority.HIGH,
+            LocalDate.of(2026, 10, 6),
+            60,
+            LocalDateTime.of(2026, 10, 6, 9, 0, 0),
+            LocalDateTime.of(2026, 10, 1, 0, 0, 0));
+    PageRequest pageRequest = PageRequest.of(0, 20);
+    when(todoRepository.findTodoListByCreatedAtDesc(USER_ID, null, null, null, pageRequest))
+        .thenReturn(new PageImpl<Todo>(List.of(todo), pageRequest, 1L));
+
+    TodoListQuery query = new TodoListQuery(USER_ID, null, null, null, null, null, null);
+
+    // when
+    TodoListResult result = service.getTodoList(query);
+
+    // then
+    assertThat(result.page()).isEqualTo(0);
+    assertThat(result.size()).isEqualTo(20);
+    assertThat(result.totalElements()).isEqualTo(1L);
+    assertThat(result.todos()).hasSize(1);
+    assertThat(result.todos().getFirst().title()).isEqualTo("자료구조 2장 학습");
+    assertThat(result.todos().getFirst().reminderAt())
+        .isEqualTo(OffsetDateTime.of(2026, 10, 6, 9, 0, 0, 0, ZoneOffset.UTC));
+  }
+
+  @Test
+  @DisplayName("date와 EXPECTED, ESTIMATED_MINUTES, REMINDER 조건으로 목록 조회하면 해당 쿼리를 호출한다")
+  void returnsTodoListWithExpectedAndEstimatedMinutesSort() {
+    // given
+    LocalDate date = LocalDate.of(2026, 10, 6);
+    PageRequest pageRequest = PageRequest.of(1, 10);
+    when(todoRepository.findTodoListByEstimatedMinutesAsc(
+            USER_ID, null, date, "REMINDER", pageRequest))
+        .thenReturn(new PageImpl<Todo>(List.of(), pageRequest, 0L));
+
+    TodoListQuery query =
+        new TodoListQuery(
+            USER_ID,
+            date,
+            TodoListStatus.EXPECTED,
+            TodoListSort.ESTIMATED_MINUTES,
+            TodoReminderFilter.REMINDER,
+            1,
+            10);
+
+    // when
+    TodoListResult result = service.getTodoList(query);
+
+    // then
+    assertThat(result.page()).isEqualTo(1);
+    assertThat(result.size()).isEqualTo(10);
+    assertThat(result.totalElements()).isZero();
+    assertThat(result.todos()).isEmpty();
+    verify(todoRepository)
+        .findTodoListByEstimatedMinutesAsc(USER_ID, null, date, "REMINDER", pageRequest);
+  }
+
+  @Test
+  @DisplayName("date만 전달되거나 status가 TODAY이고 PRIORITY 정렬이면 exactDueDate와 우선순위 정렬 쿼리를 호출한다")
+  void returnsTodoListWithTodayAndPrioritySort() {
+    // given
+    LocalDate date = LocalDate.of(2026, 10, 6);
+    PageRequest pageRequest = PageRequest.of(0, 20);
+    when(todoRepository.findTodoListByPriorityAsc(USER_ID, date, null, "NO_REMINDER", pageRequest))
+        .thenReturn(new PageImpl<Todo>(List.of(), pageRequest, 0L));
+
+    TodoListQuery query =
+        new TodoListQuery(
+            USER_ID,
+            date,
+            TodoListStatus.TODAY,
+            TodoListSort.PRIORITY,
+            TodoReminderFilter.NO_REMINDER,
+            0,
+            20);
+
+    // when
+    TodoListResult result = service.getTodoList(query);
+
+    // then
+    assertThat(result.todos()).isEmpty();
+    verify(todoRepository)
+        .findTodoListByPriorityAsc(USER_ID, date, null, "NO_REMINDER", pageRequest);
+  }
+
+  @Test
+  @DisplayName("목록 조회 시 page가 음수이거나 size가 0 이하이면 INVALID_REQUEST를 던진다")
+  void rejectsInvalidPageOrSize() {
+    // given
+    TodoListQuery negativePageQuery = new TodoListQuery(USER_ID, null, null, null, null, -1, 20);
+    TodoListQuery zeroSizeQuery = new TodoListQuery(USER_ID, null, null, null, null, 0, 0);
+
+    // when
+    Throwable negativePageThrown = catchThrowable(() -> service.getTodoList(negativePageQuery));
+    Throwable zeroSizeThrown = catchThrowable(() -> service.getTodoList(zeroSizeQuery));
+
+    // then
+    assertThat(negativePageThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(zeroSizeThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(todoRepository);
   }
 }

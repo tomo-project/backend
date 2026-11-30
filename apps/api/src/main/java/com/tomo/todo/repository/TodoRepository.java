@@ -5,6 +5,8 @@ import com.tomo.todo.entity.TodoPriority;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -63,4 +65,117 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
       @Param("estimatedMinutes") int estimatedMinutes,
       @Param("reminderAt") LocalDateTime reminderAt,
       @Param("updatedAt") LocalDateTime updatedAt);
+
+  /**
+   * 사용자 소유의 삭제되지 않은 To-do 목록을 생성일시 최신순(동률 시 우선순위 높은 순)으로 페이지 조회한다.
+   *
+   * @param userId 소유자 식별자
+   * @param exactDueDate 일치해야 하는 마감일 (없으면 null)
+   * @param afterDueDate 이후여야 하는 기준 마감일 (없으면 null)
+   * @param reminderMode 알림 필터 ("REMINDER", "NO_REMINDER" 또는 null)
+   * @param pageable 페이지 정보
+   * @return 조건에 맞는 To-do 페이지
+   */
+  @Query(
+      value =
+          "select t from Todo t where t.userId = :userId and t.deletedAt is null "
+              + "and (:exactDueDate is null or t.dueDate = :exactDueDate) "
+              + "and (:afterDueDate is null or t.dueDate > :afterDueDate) "
+              + "and (:reminderMode is null "
+              + "or (:reminderMode = 'REMINDER' and t.reminderAt is not null) "
+              + "or (:reminderMode = 'NO_REMINDER' and t.reminderAt is null)) "
+              + "order by t.createdAt desc, "
+              + "case t.priority "
+              + "when com.tomo.todo.entity.TodoPriority.HIGH then 1 "
+              + "when com.tomo.todo.entity.TodoPriority.MEDIUM then 2 "
+              + "else 3 end asc, "
+              + "t.id desc",
+      countQuery =
+          "select count(t) from Todo t where t.userId = :userId and t.deletedAt is null "
+              + "and (:exactDueDate is null or t.dueDate = :exactDueDate) "
+              + "and (:afterDueDate is null or t.dueDate > :afterDueDate) "
+              + "and (:reminderMode is null "
+              + "or (:reminderMode = 'REMINDER' and t.reminderAt is not null) "
+              + "or (:reminderMode = 'NO_REMINDER' and t.reminderAt is null))")
+  Page<Todo> findTodoListByCreatedAtDesc(
+      @Param("userId") String userId,
+      @Param("exactDueDate") LocalDate exactDueDate,
+      @Param("afterDueDate") LocalDate afterDueDate,
+      @Param("reminderMode") String reminderMode,
+      Pageable pageable);
+
+  /**
+   * 사용자 소유의 삭제되지 않은 To-do 목록을 예상 학습시간 오름차순으로 페이지 조회한다.
+   *
+   * @param userId 소유자 식별자
+   * @param exactDueDate 일치해야 하는 마감일 (없으면 null)
+   * @param afterDueDate 이후여야 하는 기준 마감일 (없으면 null)
+   * @param reminderMode 알림 필터 ("REMINDER", "NO_REMINDER" 또는 null)
+   * @param pageable 페이지 정보
+   * @return 조건에 맞는 To-do 페이지
+   */
+  @Query(
+      value =
+          "select t from Todo t where t.userId = :userId and t.deletedAt is null "
+              + "and (:exactDueDate is null or t.dueDate = :exactDueDate) "
+              + "and (:afterDueDate is null or t.dueDate > :afterDueDate) "
+              + "and (:reminderMode is null "
+              + "or (:reminderMode = 'REMINDER' and t.reminderAt is not null) "
+              + "or (:reminderMode = 'NO_REMINDER' and t.reminderAt is null)) "
+              + "order by t.estimatedMinutes asc, t.createdAt desc, "
+              + "case t.priority "
+              + "when com.tomo.todo.entity.TodoPriority.HIGH then 1 "
+              + "when com.tomo.todo.entity.TodoPriority.MEDIUM then 2 "
+              + "else 3 end asc, "
+              + "t.id desc",
+      countQuery =
+          "select count(t) from Todo t where t.userId = :userId and t.deletedAt is null "
+              + "and (:exactDueDate is null or t.dueDate = :exactDueDate) "
+              + "and (:afterDueDate is null or t.dueDate > :afterDueDate) "
+              + "and (:reminderMode is null "
+              + "or (:reminderMode = 'REMINDER' and t.reminderAt is not null) "
+              + "or (:reminderMode = 'NO_REMINDER' and t.reminderAt is null))")
+  Page<Todo> findTodoListByEstimatedMinutesAsc(
+      @Param("userId") String userId,
+      @Param("exactDueDate") LocalDate exactDueDate,
+      @Param("afterDueDate") LocalDate afterDueDate,
+      @Param("reminderMode") String reminderMode,
+      Pageable pageable);
+
+  /**
+   * 사용자 소유의 삭제되지 않은 To-do 목록을 우선순위 높은 순으로 페이지 조회한다.
+   *
+   * @param userId 소유자 식별자
+   * @param exactDueDate 일치해야 하는 마감일 (없으면 null)
+   * @param afterDueDate 이후여야 하는 기준 마감일 (없으면 null)
+   * @param reminderMode 알림 필터 ("REMINDER", "NO_REMINDER" 또는 null)
+   * @param pageable 페이지 정보
+   * @return 조건에 맞는 To-do 페이지
+   */
+  @Query(
+      value =
+          "select t from Todo t where t.userId = :userId and t.deletedAt is null "
+              + "and (:exactDueDate is null or t.dueDate = :exactDueDate) "
+              + "and (:afterDueDate is null or t.dueDate > :afterDueDate) "
+              + "and (:reminderMode is null "
+              + "or (:reminderMode = 'REMINDER' and t.reminderAt is not null) "
+              + "or (:reminderMode = 'NO_REMINDER' and t.reminderAt is null)) "
+              + "order by case t.priority "
+              + "when com.tomo.todo.entity.TodoPriority.HIGH then 1 "
+              + "when com.tomo.todo.entity.TodoPriority.MEDIUM then 2 "
+              + "else 3 end asc, "
+              + "t.createdAt desc, t.id desc",
+      countQuery =
+          "select count(t) from Todo t where t.userId = :userId and t.deletedAt is null "
+              + "and (:exactDueDate is null or t.dueDate = :exactDueDate) "
+              + "and (:afterDueDate is null or t.dueDate > :afterDueDate) "
+              + "and (:reminderMode is null "
+              + "or (:reminderMode = 'REMINDER' and t.reminderAt is not null) "
+              + "or (:reminderMode = 'NO_REMINDER' and t.reminderAt is null))")
+  Page<Todo> findTodoListByPriorityAsc(
+      @Param("userId") String userId,
+      @Param("exactDueDate") LocalDate exactDueDate,
+      @Param("afterDueDate") LocalDate afterDueDate,
+      @Param("reminderMode") String reminderMode,
+      Pageable pageable);
 }

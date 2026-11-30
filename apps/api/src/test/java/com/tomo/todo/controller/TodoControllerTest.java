@@ -19,6 +19,12 @@ import com.tomo.todo.service.TodoFacade;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
 import com.tomo.todo.service.model.TodoDetailResult;
+import com.tomo.todo.service.model.TodoListItemResult;
+import com.tomo.todo.service.model.TodoListResult;
+import com.tomo.todo.service.model.TodoListSort;
+import com.tomo.todo.service.model.TodoListStatus;
+import com.tomo.todo.service.model.TodoReminderFilter;
+import com.tomo.todo.service.query.TodoListQuery;
 import com.tomo.user.service.LoginSessionService;
 import io.jsonwebtoken.Jwts;
 import java.time.Clock;
@@ -27,6 +33,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Set;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -261,6 +268,91 @@ class TodoControllerTest {
     result
         .andExpect(status().isForbidden())
         .andExpect(jsonPath("$.error.code").value("TODO_CREATE_FORBIDDEN"));
+  }
+
+  @Test
+  @DisplayName("유효한 JWT와 조회 조건으로 목록 조회 요청하면 200과 data.todo 페이지 응답을 반환한다")
+  void getsTodoList() throws Exception {
+    // given
+    String token = accessToken();
+    TodoListQuery expectedQuery =
+        new TodoListQuery(
+            USER_ID,
+            LocalDate.of(2026, 10, 6),
+            TodoListStatus.TODAY,
+            TodoListSort.ESTIMATED_MINUTES,
+            TodoReminderFilter.REMINDER,
+            0,
+            20);
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    when(todoFacade.getTodoList(expectedQuery))
+        .thenReturn(
+            new TodoListResult(
+                List.of(
+                    new TodoListItemResult(
+                        1L,
+                        "자료구조 2장 학습",
+                        "전공",
+                        TodoPriority.HIGH,
+                        LocalDate.of(2026, 10, 6),
+                        false,
+                        OffsetDateTime.of(2026, 10, 6, 9, 0, 0, 0, ZoneOffset.UTC))),
+                0,
+                20,
+                1L));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("date", "2026-10-06")
+                .param("status", "TODAY")
+                .param("sort", "ESTIMATED_MINUTES")
+                .param("filter", "REMINDER")
+                .param("page", "0")
+                .param("size", "20"));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(1))
+        .andExpect(jsonPath("$.data.todo[0].title").value("자료구조 2장 학습"))
+        .andExpect(jsonPath("$.data.todo[0].category").value("전공"))
+        .andExpect(jsonPath("$.data.todo[0].priority").value("HIGH"))
+        .andExpect(jsonPath("$.data.todo[0].dueDate").value("2026-10-06"))
+        .andExpect(jsonPath("$.data.todo[0].completed").value(false))
+        .andExpect(jsonPath("$.data.todo[0].reminderAt").value("2026-10-06T09:00:00Z"))
+        .andExpect(jsonPath("$.data.page").value(0))
+        .andExpect(jsonPath("$.data.size").value(20))
+        .andExpect(jsonPath("$.data.totalElements").value(1))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    verify(todoFacade).getTodoList(expectedQuery);
+  }
+
+  @Test
+  @DisplayName("To-do 목록 조회 시 잘못된 쿼리 파라미터 형식이 전달되면 400 INVALID_REQUEST를 반환한다")
+  void rejectsInvalidQueryParamWhenGettingList() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("status", "INVALID_STATUS"));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    verifyNoInteractions(todoFacade);
   }
 
   @Test

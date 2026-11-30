@@ -7,6 +7,8 @@ import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
 import com.tomo.todo.service.model.TodoDetailResult;
+import com.tomo.todo.service.model.TodoListResult;
+import com.tomo.todo.service.query.TodoListQuery;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -101,5 +103,22 @@ public class TodoFacade {
     }
 
     return todoQueryService.getTodoDetail(userId, todoId);
+  }
+
+  /**
+   * 인증된 사용자의 To-do 목록을 조회한다.
+   *
+   * @param query To-do 목록 조회 조건
+   * @return To-do 목록 페이지 조회 결과
+   * @throws BusinessException 인증 정보가 없거나 조회 조건이 유효하지 않은 경우
+   */
+  @Transactional(readOnly = true)
+  public TodoListResult getTodoList(TodoListQuery query) {
+    if (query == null || query.userId() == null || query.userId().isBlank()) {
+      LOG.debug("To-do 목록 조회 거부. 인증 사용자 ID 없음");
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+
+    return todoQueryService.getTodoList(query);
   }
 }

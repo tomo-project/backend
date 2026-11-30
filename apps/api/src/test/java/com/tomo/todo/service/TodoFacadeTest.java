@@ -14,7 +14,10 @@ import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
 import com.tomo.todo.service.model.TodoDetailResult;
+import com.tomo.todo.service.model.TodoListResult;
+import com.tomo.todo.service.query.TodoListQuery;
 import java.time.LocalDate;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -224,6 +227,40 @@ class TodoFacadeTest {
   void rejectsGetTodoDetailWithoutUserId() {
     // when
     Throwable thrown = catchThrowable(() -> facade.getTodoDetail(" ", TODO_ID));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(todoQueryService);
+  }
+
+  @Test
+  @DisplayName("유효한 사용자 ID로 To-do 목록 조회를 요청하면 조회 서비스 결과를 반환한다")
+  void getsTodoList() {
+    // given
+    TodoListQuery query = new TodoListQuery(USER_ID, null, null, null, null, 0, 20);
+    TodoListResult expected = new TodoListResult(List.of(), 0, 20, 0L);
+    when(todoQueryService.getTodoList(query)).thenReturn(expected);
+
+    // when
+    TodoListResult result = facade.getTodoList(query);
+
+    // then
+    assertThat(result).isEqualTo(expected);
+    verify(todoQueryService).getTodoList(query);
+  }
+
+  @Test
+  @DisplayName("To-do 목록 조회 시 사용자 ID가 없으면 INVALID_ACCESS_TOKEN으로 거부한다")
+  void rejectsGetTodoListWithoutUserId() {
+    // given
+    TodoListQuery query = new TodoListQuery(" ", null, null, null, null, 0, 20);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.getTodoList(query));
 
     // then
     assertThat(thrown)

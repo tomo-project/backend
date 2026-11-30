@@ -6,6 +6,10 @@ import com.tomo.common.response.ErrorResponse;
 import com.tomo.todo.dto.request.TodoCreateRequest;
 import com.tomo.todo.dto.request.TodoUpdateRequest;
 import com.tomo.todo.dto.response.TodoDetailResponse;
+import com.tomo.todo.dto.response.TodoListResponse;
+import com.tomo.todo.service.model.TodoListSort;
+import com.tomo.todo.service.model.TodoListStatus;
+import com.tomo.todo.service.model.TodoReminderFilter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -18,6 +22,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import java.time.LocalDate;
 import org.springframework.http.MediaType;
 
 /** To-do 기능 명세. */
@@ -207,6 +212,173 @@ public interface TodoApiDocs {
   CommonResponse<Void> createTodo(
       @Parameter(hidden = true) String userId,
       @Valid TodoCreateRequest requestBody,
+      @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 인증된 사용자의 To-do 목록을 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param date 조회 날짜
+   * @param status 상태 필터 (TODAY, EXPECTED)
+   * @param sort 정렬 기준 (ESTIMATED_MINUTES, PRIORITY)
+   * @param filter 알림 설정 여부 필터 (REMINDER, NO_REMINDER)
+   * @param page 페이지 번호(0부터 시작)
+   * @param size 페이지 크기
+   * @param request HTTP 요청
+   * @return To-do 목록 조회 응답
+   */
+  @Operation(
+      summary = "To-do 목록 조회",
+      description =
+          """
+          Access Token으로 인증된 사용자의 삭제되지 않은 To-do 목록을 조회 조건과 정렬·페이지네이션에 따라 조회합니다.
+
+          ### 요청 방법
+          - `GET /api/v1/todos`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - 사용자 ID는 인증된 Access Token에서 확인합니다.
+          - Query Parameter로 필터·정렬·페이지 조건을 선택적으로 전달하며, Path, Body 입력값은 없습니다.
+
+          ### 조회 조건 및 정렬·페이지네이션 규칙
+          - `date` (Query): 조회 기준 날짜(`YYYY-MM-DD`)로 선택 항목이며, 단독 전달 시 해당 마감일(`dueDate == date`)의 To-do를 조회합니다.
+          - `status` (Query): `TODAY`(오늘), `EXPECTED`(예정) 중 하나를 전달할 수 있으며, 미전달 시 전체 To-do를 조회합니다 (`date`가 함께 전달되면 `date`를 기준일로 사용하고, 미전달 시 한국 표준시 오늘 날짜를 기준일로 사용하여 `TODAY`는 `dueDate == 기준일`, `EXPECTED`는 `dueDate > 기준일`을 조회합니다).
+          - `sort` (Query): `ESTIMATED_MINUTES`(예상시간 오름차순), `PRIORITY`(우선순위 높은 순: `HIGH` → `MEDIUM` → `LOW`) 중 하나를 전달할 수 있으며, 미전달 시 생성일시 최신순(`created_at DESC`)으로 조회하고 생성일시가 같으면 우선순위가 높은 순으로 정렬합니다.
+          - `filter` (Query): `REMINDER`(알림 설정됨), `NO_REMINDER`(알림 미설정) 중 하나를 전달할 수 있으며, 미전달 시 알림 설정 여부와 관계없이 조회합니다.
+          - `page` (Query): 페이지 번호로 `0`부터 시작하며 미전달 시 기본값은 `0`입니다 (`0` 미만이면 `400 INVALID_REQUEST`를 반환합니다).
+          - `size` (Query): 페이지 크기로 `1` 이상의 양의 정수여야 하며 미전달 시 기본값은 `20`입니다 (`0` 이하이면 `400 INVALID_REQUEST`를 반환합니다).
+
+          ### 성공 응답 및 프론트 연동
+          - HTTP 200 응답의 `data`에 `todo` 배열과 현재 페이지 번호(`page`), 페이지 크기(`size`), 전체 결과 수(`totalElements`)가 포함됩니다.
+          - 조건에 해당하는 To-do가 없는 경우 빈 배열(`"todo": []`)과 `totalElements: 0`을 반환합니다.
+
+          ### 오류 응답
+          - `400 INVALID_REQUEST`: 날짜·열거형·숫자 쿼리 파라미터 형식 오류, `page`가 0 미만이거나 `size`가 1 미만인 경우
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "To-do 목록 조회 성공",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": true,
+                              "data": {
+                                "todo": [
+                                  {
+                                    "todoId": 1,
+                                    "title": "자료구조 2장 학습",
+                                    "category": "전공",
+                                    "priority": "HIGH",
+                                    "dueDate": "2026-10-06",
+                                    "completed": false,
+                                    "reminderAt": "2026-10-06T18:00:00+09:00"
+                                  }
+                                ],
+                                "page": 0,
+                                "size": 20,
+                                "totalElements": 1
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "400",
+        description = "요청 필드 또는 도메인 검증 조건 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_REQUEST",
+                                "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token 인증 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<TodoListResponse> getTodoList(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "조회 날짜 (ISO 8601)", example = "2026-10-06") LocalDate date,
+      @Parameter(description = "TODAY(오늘), EXPECTED(예정). 미전달 시 전체 To-do 조회", example = "TODAY")
+          TodoListStatus status,
+      @Parameter(
+              description =
+                  "ESTIMATED_MINUTES(예상시간순), PRIORITY(우선순위순). 미전달 시 생성일시 최신순(동률 시 우선순위 높은 순)",
+              example = "ESTIMATED_MINUTES")
+          TodoListSort sort,
+      @Parameter(
+              description = "REMINDER(알림 설정됨), NO_REMINDER(알림 미설정). 미전달 시 알림 설정 여부와 관계없이 조회",
+              example = "REMINDER")
+          TodoReminderFilter filter,
+      @Parameter(description = "페이지 번호(0부터 시작, 기본값 0)", example = "0") Integer page,
+      @Parameter(description = "페이지 크기(기본값 20)", example = "20") Integer size,
       @Parameter(hidden = true) HttpServletRequest request);
 
   /**
