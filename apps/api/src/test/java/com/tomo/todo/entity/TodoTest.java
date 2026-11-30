@@ -3,7 +3,7 @@ package com.tomo.todo.entity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.tomo.todo.exception.InvalidTodoEstimateException;
+import com.tomo.common.exception.BusinessException;
 import com.tomo.todo.exception.TodoErrorCode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -47,7 +47,7 @@ class TodoTest {
                     estimatedMinutes,
                     null,
                     LocalDateTime.of(2026, 11, 13, 12, 0)))
-        .isInstanceOf(InvalidTodoEstimateException.class)
+        .isInstanceOf(BusinessException.class)
         .extracting("errorCode")
         .isEqualTo(TodoErrorCode.INVALID_TODO_ESTIMATE);
   }

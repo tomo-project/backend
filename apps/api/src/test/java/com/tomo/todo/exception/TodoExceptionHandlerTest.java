@@ -68,8 +68,8 @@ class TodoExceptionHandlerTest {
   }
 
   @Test
-  @DisplayName("To-do 하위 예외도 기존 BusinessException 핸들러가 처리한다")
-  void handlesTodoExceptionSubclass() throws Exception {
+  @DisplayName("To-do 미존재 오류도 기존 BusinessException 핸들러가 404로 처리한다")
+  void handlesTodoNotFound() throws Exception {
     // when
     MockHttpServletResponse response =
         mockMvc.perform(get("/test/todo-missing")).andReturn().getResponse();
@@ -127,12 +127,12 @@ class TodoExceptionHandlerTest {
 
     @GetMapping("/test/todo-missing")
     public void missing() {
-      throw new TodoNotFoundException();
+      throw new BusinessException(TodoErrorCode.TODO_NOT_FOUND);
     }
 
     @GetMapping("/test/todo-estimate")
     public void estimate() {
-      throw new InvalidTodoEstimateException();
+      throw new BusinessException(TodoErrorCode.INVALID_TODO_ESTIMATE);
     }
   }
 }

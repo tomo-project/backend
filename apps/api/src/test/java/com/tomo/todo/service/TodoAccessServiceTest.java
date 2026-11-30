@@ -9,10 +9,7 @@ import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
-import com.tomo.todo.exception.InvalidTodoIdException;
-import com.tomo.todo.exception.TodoAccessDeniedException;
 import com.tomo.todo.exception.TodoErrorCode;
-import com.tomo.todo.exception.TodoNotFoundException;
 import com.tomo.todo.repository.TodoRepository;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -59,7 +56,7 @@ class TodoAccessServiceTest {
     // when
     // then
     assertThatThrownBy(() -> get(action, "another-user", 1L))
-        .isInstanceOf(TodoAccessDeniedException.class)
+        .isInstanceOf(BusinessException.class)
         .extracting("errorCode")
         .isEqualTo(action.forbiddenCode);
   }
@@ -73,7 +70,7 @@ class TodoAccessServiceTest {
     // when
     // then
     assertThatThrownBy(() -> get(action, "owner", 1L))
-        .isInstanceOf(TodoNotFoundException.class)
+        .isInstanceOf(BusinessException.class)
         .extracting("errorCode")
         .isEqualTo(TodoErrorCode.TODO_NOT_FOUND);
   }
@@ -86,7 +83,7 @@ class TodoAccessServiceTest {
     // when
     // then
     assertThatThrownBy(() -> service.getOwnedTodo("owner", todoId))
-        .isInstanceOf(InvalidTodoIdException.class)
+        .isInstanceOf(BusinessException.class)
         .extracting("errorCode")
         .isEqualTo(TodoErrorCode.INVALID_TODO_ID);
     verifyNoInteractions(todoRepository);
