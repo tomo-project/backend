@@ -68,6 +68,28 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
       @Param("updatedAt") LocalDateTime updatedAt);
 
   /**
+   * 소유자와 직전 수정 시각이 일치하고 삭제되지 않은 To-do를 소프트 삭제(`deleted_at`, `updated_at` 기록)한다.
+   *
+   * @param todoId To-do 식별자
+   * @param userId 소유자 식별자
+   * @param previousUpdatedAt 삭제 전 수정 시각(UTC)
+   * @param deletedAt 삭제 시각(UTC)
+   * @param updatedAt 새 수정 시각(UTC)
+   * @return 갱신된 DB 행 수
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      "update Todo t set t.deletedAt = :deletedAt, t.updatedAt = :updatedAt "
+          + "where t.id = :todoId and t.userId = :userId "
+          + "and t.deletedAt is null and t.updatedAt = :previousUpdatedAt")
+  int softDeleteTodo(
+      @Param("todoId") Long todoId,
+      @Param("userId") String userId,
+      @Param("previousUpdatedAt") LocalDateTime previousUpdatedAt,
+      @Param("deletedAt") LocalDateTime deletedAt,
+      @Param("updatedAt") LocalDateTime updatedAt);
+
+  /**
    * 사용자의 특정 카테고리 이름을 가진 삭제되지 않은 To-do들의 카테고리 이름을 일괄 변경한다.
    *
    * @param userId 소유자 식별자

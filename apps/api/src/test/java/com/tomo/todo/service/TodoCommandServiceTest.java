@@ -538,6 +538,86 @@ class TodoCommandServiceTest {
   }
 
   @Test
+  @DisplayName("사용자 소유의 삭제되지 않은 To-do 삭제를 요청하면 deleted_at을 기록해 소프트 삭제한다")
+  void deletesTodoWithSoftDelete() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForDelete(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.softDeleteTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            any(LocalDateTime.class),
+            any(LocalDateTime.class)))
+        .thenReturn(1);
+
+    // when
+    service.deleteTodo(USER_ID, TODO_ID);
+
+    // then
+    verify(todoAccessService).getOwnedTodoForDelete(USER_ID, TODO_ID);
+    verify(todoRepository)
+        .softDeleteTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            any(LocalDateTime.class),
+            any(LocalDateTime.class));
+  }
+
+  @Test
+  @DisplayName("To-do 삭제 시 todoId가 null이거나 0 이하이면 INVALID_TODO_ID를 던진다")
+  void rejectsInvalidDeleteTodoId() {
+    // when
+    Throwable nullIdThrown = catchThrowable(() -> service.deleteTodo(USER_ID, null));
+    Throwable zeroIdThrown = catchThrowable(() -> service.deleteTodo(USER_ID, 0L));
+
+    // then
+    assertThat(nullIdThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.INVALID_TODO_ID));
+    assertThat(zeroIdThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.INVALID_TODO_ID));
+    verifyNoInteractions(todoAccessService, todoRepository);
+  }
+
+  @Test
+  @DisplayName("동시 삭제 요청으로 소프트 삭제된 행 수가 0이면 TODO_DELETE_CONFLICT를 던진다")
+  void throwsDeleteConflictWhenZeroRowsSoftDeleted() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForDelete(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.softDeleteTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            any(LocalDateTime.class),
+            any(LocalDateTime.class)))
+        .thenReturn(0);
+
+    // when
+    Throwable thrown = catchThrowable(() -> service.deleteTodo(USER_ID, TODO_ID));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_DELETE_CONFLICT));
+  }
+
+  @Test
   @DisplayName("카테고리 이름 수정 시 연결된 삭제되지 않은 To-do들의 카테고리 이름을 새 이름으로 일괄 갱신한다")
   void syncsUpdatedCategoryName() {
     // when

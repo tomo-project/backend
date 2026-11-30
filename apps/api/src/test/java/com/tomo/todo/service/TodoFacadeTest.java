@@ -11,6 +11,7 @@ import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.TodoPriority;
+import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
@@ -206,6 +207,46 @@ class TodoFacadeTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
     verifyNoInteractions(categoryTodoQueryService, todoCommandService);
+  }
+
+  @Test
+  @DisplayName("유효한 사용자 ID와 todoId로 To-do 삭제를 요청하면 삭제 서비스를 호출한다")
+  void deletesTodo() {
+    // when
+    facade.deleteTodo(USER_ID, TODO_ID);
+
+    // then
+    verify(todoCommandService).deleteTodo(USER_ID, TODO_ID);
+  }
+
+  @Test
+  @DisplayName("To-do 삭제 시 사용자 ID가 없으면 INVALID_ACCESS_TOKEN으로 거부한다")
+  void rejectsDeleteWithoutUserId() {
+    // when
+    Throwable thrown = catchThrowable(() -> facade.deleteTodo(" ", TODO_ID));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(todoCommandService);
+  }
+
+  @Test
+  @DisplayName("To-do 삭제 시 todoId가 0 이하이면 삭제 서비스 호출 전에 INVALID_TODO_ID로 거부한다")
+  void rejectsDeleteWithInvalidTodoId() {
+    // when
+    Throwable thrown = catchThrowable(() -> facade.deleteTodo(USER_ID, 0L));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.INVALID_TODO_ID));
+    verifyNoInteractions(todoCommandService);
   }
 
   @Test

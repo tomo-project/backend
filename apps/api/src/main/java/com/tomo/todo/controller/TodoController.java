@@ -15,6 +15,7 @@ import com.tomo.todo.service.model.TodoListSort;
 import com.tomo.todo.service.model.TodoListStatus;
 import com.tomo.todo.service.model.TodoReminderFilter;
 import com.tomo.todo.service.query.TodoListQuery;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
@@ -22,6 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -46,6 +48,9 @@ public class TodoController implements TodoApiDocs {
    *
    * @param todoFacade To-do 업무 조정 객체
    */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "Spring이 관리하는 Facade 빈을 공유 의존성으로 주입받는다.")
   public TodoController(TodoFacade todoFacade) {
     this.todoFacade = todoFacade;
   }
@@ -159,7 +164,29 @@ public class TodoController implements TodoApiDocs {
   }
 
   /**
-   * To-do 상세 조회 요청에서 todoId 경로 변수 타입 변환 실패 시 INVALID_TODO_ID 오류 응답을 반환한다.
+   * 현재 인증된 사용자의 To-do를 삭제한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 삭제할 To-do ID
+   * @param request HTTP 요청
+   * @return 데이터가 없는 성공 응답
+   * @throws BusinessException todoId가 유효하지 않거나 삭제할 수 없는 경우
+   */
+  @Override
+  @DeleteMapping("/{todoId}")
+  public CommonResponse<Void> deleteTodo(
+      @AuthenticationPrincipal String userId,
+      @PathVariable("todoId") Long todoId,
+      HttpServletRequest request) {
+    todoFacade.deleteTodo(userId, todoId);
+
+    LOG.debug("To-do 삭제 완료");
+
+    return CommonResponse.successWithoutData(request.getRequestId());
+  }
+
+  /**
+   * To-do 상세 조회·삭제 요청에서 todoId 경로 변수 타입 변환 실패 시 INVALID_TODO_ID 오류 응답을 반환한다.
    *
    * @param exception 경로 변수 타입 불일치 예외
    * @param request HTTP 요청
@@ -168,8 +195,10 @@ public class TodoController implements TodoApiDocs {
   @ExceptionHandler(MethodArgumentTypeMismatchException.class)
   public ResponseEntity<ErrorResponse> handleTodoIdTypeMismatch(
       MethodArgumentTypeMismatchException exception, HttpServletRequest request) {
-    if ("GET".equalsIgnoreCase(request.getMethod()) && "todoId".equals(exception.getName())) {
-      LOG.debug("To-do 상세 조회 ID 경로 변수 타입 불일치");
+    if (("GET".equalsIgnoreCase(request.getMethod())
+            || "DELETE".equalsIgnoreCase(request.getMethod()))
+        && "todoId".equals(exception.getName())) {
+      LOG.debug("To-do 상세 조회 또는 삭제 ID 경로 변수 타입 불일치");
       return ResponseEntity.status(TodoErrorCode.INVALID_TODO_ID.httpStatus())
           .body(ErrorResponse.from(TodoErrorCode.INVALID_TODO_ID, request.getRequestId()));
     }

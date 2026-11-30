@@ -6,6 +6,7 @@ import com.tomo.todo.controller.docs.CalendarApiDocs;
 import com.tomo.todo.dto.response.TodoCalendarResponse;
 import com.tomo.todo.service.TodoFacade;
 import com.tomo.todo.service.query.TodoCalendarQuery;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.LocalDate;
 import org.slf4j.Logger;
@@ -29,6 +30,9 @@ public class CalendarController implements CalendarApiDocs {
    *
    * @param todoFacade To-do 업무 조정 객체
    */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "Spring이 관리하는 Facade 빈을 공유 의존성으로 주입받는다.")
   public CalendarController(TodoFacade todoFacade) {
     this.todoFacade = todoFacade;
   }

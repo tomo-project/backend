@@ -95,6 +95,25 @@ public class TodoFacade {
   }
 
   /**
+   * 인증된 사용자의 To-do를 삭제한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 삭제할 To-do ID
+   * @throws BusinessException 인증 정보가 없거나, todoId가 유효하지 않거나, 대상이 존재하지 않거나, 삭제 권한이 없거나, 동시 삭제 충돌이 발생한
+   *     경우
+   */
+  @Transactional
+  public void deleteTodo(String userId, Long todoId) {
+    if (userId == null || userId.isBlank()) {
+      LOG.debug("To-do 삭제 거부. 인증 사용자 ID 없음");
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+
+    TodoCommandService.validateDeleteTodoId(todoId);
+    todoCommandService.deleteTodo(userId, todoId);
+  }
+
+  /**
    * 인증된 사용자의 To-do 상세 정보를 조회한다.
    *
    * @param userId 인증된 사용자 ID

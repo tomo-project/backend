@@ -805,4 +805,208 @@ public interface TodoApiDocs {
       @Parameter(description = "To-do ID", example = "1", required = true) Long todoId,
       @Valid TodoUpdateRequest requestBody,
       @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 인증된 사용자의 To-do를 삭제한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 삭제할 To-do ID
+   * @param request HTTP 요청
+   * @return 데이터가 없는 성공 응답
+   */
+  @Operation(
+      summary = "To-do 삭제",
+      description =
+          """
+          Access Token으로 인증된 사용자가 본인 소유의 삭제되지 않은 To-do를 서비스 삭제 정책에 따라 삭제합니다.
+
+          ### 요청 방법
+          - `DELETE /api/v1/todos/{todoId}`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - 사용자 ID는 인증된 Access Token에서 확인합니다.
+          - Path Parameter로 삭제할 `todoId`를 전달하며, Query, Body 입력값은 없습니다.
+
+          ### 경로 변수 및 삭제 규칙
+          - `todoId` (Path): 삭제할 To-do ID로 `1` 이상의 양의 정수여야 하며, 정수가 아니거나 `0` 이하인 경우 `400 INVALID_TODO_ID`를 반환합니다.
+          - 삭제되지 않은 대상 To-do가 존재하지 않으면 `404 TODO_NOT_FOUND`를 반환합니다.
+          - 다른 사용자가 등록한 To-do는 삭제할 수 없으며 `403 TODO_DELETE_FORBIDDEN`을 반환합니다.
+          - 기존 집중 세션·순공시간 기록과 과거 집중 기록 확인에 필요한 To-do 제목 등 최소 정보를 보존하기 위해 삭제 시각(`deleted_at`)을 서버 UTC 기준으로 기록하는 소프트 삭제로 처리합니다.
+          - 삭제된 To-do는 이후 상세·목록·캘린더 조회 및 수정·완료 상태 변경 대상에서 제외됩니다.
+          - 동일한 To-do에 대한 동시 삭제 요청 경합이 발생하면 `409 TODO_DELETE_CONFLICT`로 차단합니다.
+
+          ### 성공 응답 및 프론트 연동
+          - HTTP 200 응답으로 `data` 필드 없이 `success: true`와 `meta`(`requestId`, `timestamp`)만 반환합니다.
+
+          ### 오류 응답
+          - `400 INVALID_TODO_ID`: `todoId`가 양의 정수가 아니거나 유효한 ID 형식이 아닌 경우
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `403 TODO_DELETE_FORBIDDEN`: 다른 사용자가 등록한 To-do를 삭제하려 한 경우
+          - `404 TODO_NOT_FOUND`: 요청한 To-do가 존재하지 않거나 이미 삭제된 경우
+          - `409 TODO_DELETE_CONFLICT`: 동일한 To-do에 대한 동시 삭제 요청으로 충돌이 발생한 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "To-do 삭제 성공 (data 필드 없이 success와 meta만 반환)",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": true,
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "400",
+        description = "유효하지 않은 To-do ID",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_TODO_ID",
+                                "message": "todoId가 올바르지 않거나 유효한 ID 형식이 아닙니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token 인증 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "To-do 삭제 권한 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_DELETE_FORBIDDEN",
+                                "message": "다른 사용자가 등록한 To-do를 삭제할 권한이 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "404",
+        description = "요청한 To-do가 존재하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_NOT_FOUND",
+                                "message": "요청한 To-do가 존재하지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "409",
+        description = "동일한 To-do 동시 삭제 요청 충돌",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_DELETE_CONFLICT",
+                                "message": "동일한 To-do에 대한 동시 삭제 요청으로 충돌이 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<Void> deleteTodo(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "To-do ID", example = "1", required = true) Long todoId,
+      @Parameter(hidden = true) HttpServletRequest request);
 }
