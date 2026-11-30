@@ -545,7 +545,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
     when(todoAccessService.getOwnedTodoForDelete(USER_ID, TODO_ID)).thenReturn(existing);
     when(todoRepository.softDeleteTodo(
@@ -597,7 +597,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
     when(todoAccessService.getOwnedTodoForDelete(USER_ID, TODO_ID)).thenReturn(existing);
     when(todoRepository.softDeleteTodo(
@@ -625,7 +625,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
     when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
     when(todoRepository.updateTodoCompletion(
@@ -661,7 +661,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
     setCompletedAt(existing, LocalDateTime.of(2026, 10, 6, 1, 0, 0));
 
@@ -687,7 +687,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
     setCompletedAt(existing, LocalDateTime.of(2026, 10, 6, 1, 0, 0));
     when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
@@ -712,7 +712,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
     when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
 
@@ -736,7 +736,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
     when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
     when(todoRepository.updateTodoCompletion(
