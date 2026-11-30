@@ -6,6 +6,7 @@ import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCompletionCommand;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.todo.service.model.TodoListResult;
@@ -111,6 +112,24 @@ public class TodoFacade {
 
     TodoCommandService.validateDeleteTodoId(todoId);
     todoCommandService.deleteTodo(userId, todoId);
+  }
+
+  /**
+   * 인증된 사용자의 To-do 완료 상태를 변경한다.
+   *
+   * @param command To-do 완료 상태 변경 입력 값
+   * @throws BusinessException 인증 정보가 없거나, 입력값이 유효하지 않거나, 대상이 존재하지 않거나, 완료 상태 변경 권한이 없거나, 상태 충돌이 발생한
+   *     경우
+   */
+  @Transactional
+  public void updateTodoCompletion(UpdateTodoCompletionCommand command) {
+    if (command == null || command.userId() == null || command.userId().isBlank()) {
+      LOG.debug("To-do 완료 상태 변경 거부. 인증 사용자 ID 없음");
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+
+    TodoCommandService.validateUpdateCompletionCommand(command);
+    todoCommandService.updateTodoCompletion(command);
   }
 
   /**

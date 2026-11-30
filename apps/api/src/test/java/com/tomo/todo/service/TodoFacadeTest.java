@@ -14,6 +14,7 @@ import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCompletionCommand;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.todo.service.model.TodoListResult;
@@ -246,6 +247,55 @@ class TodoFacadeTest {
             BusinessException.class,
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.INVALID_TODO_ID));
+    verifyNoInteractions(todoCommandService);
+  }
+
+  @Test
+  @DisplayName("유효한 사용자 ID와 완료 상태 변경 정보로 요청하면 완료 상태 변경 서비스를 호출한다")
+  void updatesTodoCompletion() {
+    // given
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, TODO_ID, true);
+
+    // when
+    facade.updateTodoCompletion(command);
+
+    // then
+    verify(todoCommandService).updateTodoCompletion(command);
+  }
+
+  @Test
+  @DisplayName("To-do 완료 상태 변경 시 사용자 ID가 없으면 INVALID_ACCESS_TOKEN으로 거부한다")
+  void rejectsUpdateTodoCompletionWithoutUserId() {
+    // given
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(" ", TODO_ID, true);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.updateTodoCompletion(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(todoCommandService);
+  }
+
+  @Test
+  @DisplayName("To-do 완료 상태 변경 시 todoId나 isCompleted가 유효하지 않으면 INVALID_REQUEST로 거부한다")
+  void rejectsUpdateTodoCompletionWithInvalidCommand() {
+    // given
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, 0L, true);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.updateTodoCompletion(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
     verifyNoInteractions(todoCommandService);
   }
 

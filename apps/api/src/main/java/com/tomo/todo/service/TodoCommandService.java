@@ -9,6 +9,7 @@ import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCompletionCommand;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -20,7 +21,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** To-do 생성·수정·삭제를 수행한다. */
+/** To-do 생성·수정·삭제·완료 상태 변경을 수행한다. */
 @Service
 public class TodoCommandService implements CategoryTodoSyncPort {
   private static final Logger LOG = LoggerFactory.getLogger(TodoCommandService.class);
@@ -164,6 +165,40 @@ public class TodoCommandService implements CategoryTodoSyncPort {
   }
 
   /**
+   * 사용자 소유의 삭제되지 않은 To-do의 완료 여부(`completed_at`)를 변경한다.
+   *
+   * @param command To-do 완료 상태 변경 입력 값
+   * @throws BusinessException 입력값이 유효하지 않거나, To-do가 존재하지 않거나, 완료 상태 변경 권한이 없거나, 이미 동일한 완료 상태이거나, 동시
+   *     요청 상태 충돌이 발생한 경우
+   */
+  @Transactional
+  public void updateTodoCompletion(UpdateTodoCompletionCommand command) {
+    validateUpdateCompletionCommand(command);
+
+    Todo existing = todoAccessService.getOwnedTodoForCompletion(command.userId(), command.todoId());
+    boolean currentlyCompleted = existing.getCompletedAt() != null;
+    if (currentlyCompleted == command.isCompleted().booleanValue()) {
+      LOG.debug("To-do 완료 상태 변경 거부. 현재 상태와 동일한 완료 상태 요청");
+      throw new BusinessException(TodoErrorCode.TODO_STATE_CONFLICT);
+    }
+
+    LocalDateTime nextUpdatedAt = nextUpdatedAt(existing.getUpdatedAt());
+    LocalDateTime nextCompletedAt = command.isCompleted().booleanValue() ? nextUpdatedAt : null;
+
+    int updatedCount =
+        todoRepository.updateTodoCompletion(
+            command.todoId(),
+            command.userId(),
+            existing.getUpdatedAt(),
+            nextCompletedAt,
+            nextUpdatedAt);
+    if (updatedCount != 1) {
+      LOG.debug("To-do 완료 상태 변경 동시 요청 상태 충돌 발생");
+      throw new BusinessException(TodoErrorCode.TODO_STATE_CONFLICT);
+    }
+  }
+
+  /**
    * 사용자의 기존 카테고리 이름이 기록된 삭제되지 않은 To-do들의 카테고리 이름을 새 이름으로 일괄 갱신한다.
    *
    * @param userId 사용자 식별자
@@ -248,6 +283,22 @@ public class TodoCommandService implements CategoryTodoSyncPort {
     if (todoId == null || todoId <= 0) {
       LOG.debug("To-do 삭제 ID 유효성 검증 실패");
       throw new BusinessException(TodoErrorCode.INVALID_TODO_ID);
+    }
+  }
+
+  /**
+   * To-do 완료 상태 변경 요청 값이 유효성 검증 조건을 충족하는지 확인한다.
+   *
+   * @param command 검증할 To-do 완료 상태 변경 Command
+   * @throws BusinessException todoId가 유효하지 않거나 isCompleted가 null인 경우
+   */
+  public static void validateUpdateCompletionCommand(UpdateTodoCompletionCommand command) {
+    if (command == null
+        || command.todoId() == null
+        || command.todoId() <= 0
+        || command.isCompleted() == null) {
+      LOG.debug("To-do 완료 상태 변경 요청 유효성 검증 실패");
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
   }
 

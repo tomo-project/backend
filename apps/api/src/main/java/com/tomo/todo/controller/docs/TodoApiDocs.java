@@ -3,6 +3,7 @@ package com.tomo.todo.controller.docs;
 import com.tomo.common.openapi.OpenApiConfig;
 import com.tomo.common.response.CommonResponse;
 import com.tomo.common.response.ErrorResponse;
+import com.tomo.todo.dto.request.TodoCompletionUpdateRequest;
 import com.tomo.todo.dto.request.TodoCreateRequest;
 import com.tomo.todo.dto.request.TodoUpdateRequest;
 import com.tomo.todo.dto.response.TodoDetailResponse;
@@ -244,8 +245,7 @@ public interface TodoApiDocs {
           - `status` (Query): `TODAY`(오늘), `EXPECTED`(예정) 중 하나를 전달할 수 있으며, 미전달 시 전체 To-do를 조회합니다 (`date`가 함께 전달되면 `date`를 기준일로 사용하고, 미전달 시 한국 표준시 오늘 날짜를 기준일로 사용하여 `TODAY`는 `dueDate == 기준일`, `EXPECTED`는 `dueDate > 기준일`을 조회합니다).
           - `sort` (Query): `ESTIMATED_MINUTES`(예상시간 오름차순), `PRIORITY`(우선순위 높은 순: `HIGH` → `MEDIUM` → `LOW`) 중 하나를 전달할 수 있으며, 미전달 시 생성일시 최신순(`created_at DESC`)으로 조회하고 생성일시가 같으면 우선순위가 높은 순으로 정렬합니다.
           - `filter` (Query): `REMINDER`(알림 설정됨), `NO_REMINDER`(알림 미설정) 중 하나를 전달할 수 있으며, 미전달 시 알림 설정 여부와 관계없이 조회합니다.
-          - `page` (Query): 페이지 번호로 `0`부터 시작하며 미전달 시 기본값은 `0`입니다 (`0` 미만이면 `400 INVALID_REQUEST`를 반환합니다).
-          - `size` (Query): 페이지 크기로 `1` 이상의 양의 정수여야 하며 미전달 시 기본값은 `20`입니다 (`0` 이하이면 `400 INVALID_REQUEST`를 반환합니다).
+          - `page` (Query): 페이지 번호로 `0`부터 시작하며 미전달 시 기본값은 `0`입니다 (`0` 미만이면 `400 INVALID_REQUEST`를 반환합니다).\n          - `size` (Query): 페이지 크기로 `1` 이상의 양의 정수여야 하며 미전달 시 기본값은 `20`입니다 (`0` 이하이면 `400 INVALID_REQUEST`를 반환합니다).
 
           ### 성공 응답 및 프론트 연동
           - HTTP 200 응답의 `data`에 `todo` 배열과 현재 페이지 번호(`page`), 페이지 크기(`size`), 전체 결과 수(`totalElements`)가 포함됩니다.
@@ -1008,5 +1008,229 @@ public interface TodoApiDocs {
   CommonResponse<Void> deleteTodo(
       @Parameter(hidden = true) String userId,
       @Parameter(description = "To-do ID", example = "1", required = true) Long todoId,
+      @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 인증된 사용자의 To-do 완료 상태를 변경한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 상태를 변경할 To-do ID
+   * @param requestBody To-do 완료 상태 변경 요청 본문
+   * @param request HTTP 요청
+   * @return 데이터가 없는 성공 응답
+   */
+  @Operation(
+      summary = "To-do 완료 처리",
+      description =
+          """
+          Access Token으로 인증된 사용자가 본인 소유의 삭제되지 않은 To-do의 완료 여부를 변경합니다.
+
+          ### 요청 방법
+          - `PATCH /api/v1/todos/{todoId}/completion`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - `Content-Type: application/json`
+          - 사용자 ID는 인증된 Access Token에서 확인합니다.
+          - Path Parameter로 상태를 변경할 `todoId`를 전달하며, Query 입력값은 없습니다.
+
+          ### 요청 필드 및 상태 변경 규칙
+          - `todoId` (Path): 완료 상태를 변경할 To-do ID로 `1` 이상의 양의 정수여야 하며, 정수가 아니거나 `0` 이하인 경우 `400 INVALID_REQUEST`를 반환합니다.
+          - `isCompleted` (Body): 변경할 완료 여부(`boolean`)로 필수값이며 `true`(완료 처리) 또는 `false`(완료 해제)여야 합니다.
+          - 삭제되지 않은 대상 To-do가 존재하지 않으면 `404 TODO_NOT_FOUND`를 반환합니다.
+          - 다른 사용자가 등록한 To-do의 완료 상태는 변경할 수 없으며 `403 TODO_COMPLETION_FORBIDDEN`을 반환합니다.
+          - `isCompleted: true` 요청 시 완료 시각(`completed_at`)과 수정 시각(`updated_at`)을 서버 UTC 시각으로 기록하고, `isCompleted: false` 요청 시 `completed_at`을 `null`로 해제하며 `updated_at`을 갱신합니다.
+          - 이미 완료된 To-do에 `isCompleted: true`를 재요청하거나 이미 미완료인 To-do에 `isCompleted: false`를 재요청한 경우, 또는 동시 상태 변경 경합이 발생한 경우 `409 TODO_STATE_CONFLICT`로 차단합니다.
+
+          ### 성공 응답 및 프론트 연동
+          - HTTP 200 응답으로 `data` 필드 없이 `success: true`와 `meta`(`requestId`, `timestamp`)만 반환합니다.
+
+          ### 오류 응답
+          - `400 INVALID_REQUEST`: `todoId`가 양의 정수가 아닌 경우, 요청 본문이 없거나 `isCompleted` 필드가 누락·형식 오류인 경우
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `403 TODO_COMPLETION_FORBIDDEN`: 다른 사용자가 등록한 To-do의 완료 상태를 변경하려 한 경우
+          - `404 TODO_NOT_FOUND`: 요청한 To-do가 존재하지 않거나 이미 삭제된 경우
+          - `409 TODO_STATE_CONFLICT`: 현재 완료 상태와 동일한 상태를 요청했거나 동시 상태 변경 요청으로 충돌이 발생한 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH),
+      requestBody =
+          @RequestBody(
+              description = "To-do 완료 상태 변경 요청 본문",
+              required = true,
+              content =
+                  @Content(
+                      mediaType = MediaType.APPLICATION_JSON_VALUE,
+                      schema = @Schema(implementation = TodoCompletionUpdateRequest.class),
+                      examples =
+                          @ExampleObject(
+                              name = "To-do 완료 처리 요청",
+                              value =
+                                  """
+                                  {
+                                    "isCompleted": true
+                                  }
+                                  """))))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "To-do 완료 상태 변경 성공 (data 필드 없이 success와 meta만 반환)",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": true,
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "400",
+        description = "요청 필드 또는 도메인 검증 조건 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_REQUEST",
+                                "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token 인증 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "To-do 완료 상태 변경 권한 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_COMPLETION_FORBIDDEN",
+                                "message": "다른 사용자가 등록한 To-do의 완료 상태를 변경할 권한이 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "404",
+        description = "요청한 To-do가 존재하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_NOT_FOUND",
+                                "message": "요청한 To-do가 존재하지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "409",
+        description = "To-do 현재 상태와 요청한 완료 상태 충돌",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_STATE_CONFLICT",
+                                "message": "To-do의 현재 상태와 요청한 완료 상태가 충돌합니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<Void> updateTodoCompletion(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "To-do ID", example = "1", required = true) Long todoId,
+      @Valid TodoCompletionUpdateRequest requestBody,
       @Parameter(hidden = true) HttpServletRequest request);
 }

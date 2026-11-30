@@ -19,6 +19,7 @@ import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.TodoFacade;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCompletionCommand;
 import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.todo.service.model.TodoListItemResult;
 import com.tomo.todo.service.model.TodoListResult;
@@ -790,6 +791,161 @@ class TodoControllerTest {
     result
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.error.code").value("TODO_DELETE_CONFLICT"));
+  }
+
+  @Test
+  @DisplayName("유효한 JWT와 isCompleted로 완료 상태 변경 요청하면 200과 data 없는 성공 응답을 반환한다")
+  void updatesTodoCompletion() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            patch(PATH + "/1/completion")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"isCompleted\":true}"));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    verify(todoFacade).updateTodoCompletion(new UpdateTodoCompletionCommand(USER_ID, 1L, true));
+  }
+
+  @Test
+  @DisplayName("To-do 완료 상태 변경 시 요청 본문이나 isCompleted 필드가 없으면 400 INVALID_REQUEST를 반환한다")
+  void rejectsMissingOrNullCompletionRequest() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions missingBodyResult =
+        mockMvc.perform(
+            patch(PATH + "/1/completion")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON));
+    ResultActions nullFieldResult =
+        mockMvc.perform(
+            patch(PATH + "/1/completion")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"));
+
+    // then
+    missingBodyResult
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    nullFieldResult
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    verifyNoInteractions(todoFacade);
+  }
+
+  @Test
+  @DisplayName("To-do 완료 상태 변경 시 todoId가 숫자가 아니면 400 INVALID_REQUEST를 반환한다")
+  void rejectsNonNumericTodoIdWhenUpdatingCompletion() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            patch(PATH + "/abc/completion")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"isCompleted\":true}"));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    verifyNoInteractions(todoFacade);
+  }
+
+  @Test
+  @DisplayName("다른 사용자의 To-do 완료 상태를 변경하면 403 TODO_COMPLETION_FORBIDDEN을 반환한다")
+  void returnsTodoCompletionForbidden() throws Exception {
+    // given
+    String token = accessToken();
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, 1L, true);
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    doThrow(new BusinessException(TodoErrorCode.TODO_COMPLETION_FORBIDDEN))
+        .when(todoFacade)
+        .updateTodoCompletion(command);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            patch(PATH + "/1/completion")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"isCompleted\":true}"));
+
+    // then
+    result
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.error.code").value("TODO_COMPLETION_FORBIDDEN"));
+  }
+
+  @Test
+  @DisplayName("존재하지 않는 To-do 완료 상태를 변경하면 404 TODO_NOT_FOUND를 반환한다")
+  void returnsTodoNotFoundWhenUpdatingCompletion() throws Exception {
+    // given
+    String token = accessToken();
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, 1L, true);
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    doThrow(new BusinessException(TodoErrorCode.TODO_NOT_FOUND))
+        .when(todoFacade)
+        .updateTodoCompletion(command);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            patch(PATH + "/1/completion")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"isCompleted\":true}"));
+
+    // then
+    result
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"));
+  }
+
+  @Test
+  @DisplayName("현재 상태와 동일한 완료 상태를 요청하면 409 TODO_STATE_CONFLICT를 반환한다")
+  void returnsTodoStateConflictWhenUpdatingCompletion() throws Exception {
+    // given
+    String token = accessToken();
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, 1L, true);
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    doThrow(new BusinessException(TodoErrorCode.TODO_STATE_CONFLICT))
+        .when(todoFacade)
+        .updateTodoCompletion(command);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            patch(PATH + "/1/completion")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"isCompleted\":true}"));
+
+    // then
+    result
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("TODO_STATE_CONFLICT"));
   }
 
   private String accessToken() {

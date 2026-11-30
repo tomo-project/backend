@@ -16,6 +16,8 @@ import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCompletionCommand;
+import java.lang.reflect.Field;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -618,6 +620,174 @@ class TodoCommandServiceTest {
   }
 
   @Test
+  @DisplayName("미완료 To-do에 isCompleted: true를 요청하면 completed_at을 기록해 완료 상태로 변경한다")
+  void marksTodoCompleted() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.updateTodoCompletion(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            any(LocalDateTime.class),
+            any(LocalDateTime.class)))
+        .thenReturn(1);
+
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, TODO_ID, true);
+
+    // when
+    service.updateTodoCompletion(command);
+
+    // then
+    ArgumentCaptor<LocalDateTime> completedAtCaptor = ArgumentCaptor.forClass(LocalDateTime.class);
+    ArgumentCaptor<LocalDateTime> updatedAtCaptor = ArgumentCaptor.forClass(LocalDateTime.class);
+    verify(todoRepository)
+        .updateTodoCompletion(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            completedAtCaptor.capture(),
+            updatedAtCaptor.capture());
+    assertThat(completedAtCaptor.getValue()).isNotNull();
+    assertThat(completedAtCaptor.getValue()).isEqualTo(updatedAtCaptor.getValue());
+  }
+
+  @Test
+  @DisplayName("완료된 To-do에 isCompleted: false를 요청하면 completed_at을 null로 해제한다")
+  void marksTodoUncompleted() throws Exception {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
+    setCompletedAt(existing, LocalDateTime.of(2026, 10, 6, 1, 0, 0));
+
+    when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.updateTodoCompletion(
+            eq(TODO_ID), eq(USER_ID), eq(previousUpdatedAt), eq(null), any(LocalDateTime.class)))
+        .thenReturn(1);
+
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, TODO_ID, false);
+
+    // when
+    service.updateTodoCompletion(command);
+
+    // then
+    verify(todoRepository)
+        .updateTodoCompletion(
+            eq(TODO_ID), eq(USER_ID), eq(previousUpdatedAt), eq(null), any(LocalDateTime.class));
+  }
+
+  @Test
+  @DisplayName("이미 완료된 To-do에 isCompleted: true를 재요청하면 TODO_STATE_CONFLICT를 던진다")
+  void throwsStateConflictWhenAlreadyCompleted() throws Exception {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
+    setCompletedAt(existing, LocalDateTime.of(2026, 10, 6, 1, 0, 0));
+    when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
+
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, TODO_ID, true);
+
+    // when
+    Throwable thrown = catchThrowable(() -> service.updateTodoCompletion(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_STATE_CONFLICT));
+    verifyNoInteractions(todoRepository);
+  }
+
+  @Test
+  @DisplayName("이미 미완료인 To-do에 isCompleted: false를 재요청하면 TODO_STATE_CONFLICT를 던진다")
+  void throwsStateConflictWhenAlreadyUncompleted() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
+
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, TODO_ID, false);
+
+    // when
+    Throwable thrown = catchThrowable(() -> service.updateTodoCompletion(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_STATE_CONFLICT));
+    verifyNoInteractions(todoRepository);
+  }
+
+  @Test
+  @DisplayName("완료 상태 변경 동시 요청으로 갱신된 행 수가 0이면 TODO_STATE_CONFLICT를 던진다")
+  void throwsStateConflictWhenZeroRowsUpdatedForCompletion() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForCompletion(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.updateTodoCompletion(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            any(LocalDateTime.class),
+            any(LocalDateTime.class)))
+        .thenReturn(0);
+
+    UpdateTodoCompletionCommand command = new UpdateTodoCompletionCommand(USER_ID, TODO_ID, true);
+
+    // when
+    Throwable thrown = catchThrowable(() -> service.updateTodoCompletion(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_STATE_CONFLICT));
+  }
+
+  @Test
+  @DisplayName("완료 상태 변경 시 todoId가 0 이하이거나 isCompleted가 null이면 INVALID_REQUEST를 던진다")
+  void rejectsInvalidCompletionCommand() {
+    // given
+    UpdateTodoCompletionCommand zeroIdCommand = new UpdateTodoCompletionCommand(USER_ID, 0L, true);
+    UpdateTodoCompletionCommand nullCompletedCommand =
+        new UpdateTodoCompletionCommand(USER_ID, TODO_ID, null);
+
+    // when
+    Throwable zeroIdThrown = catchThrowable(() -> service.updateTodoCompletion(zeroIdCommand));
+    Throwable nullCompletedThrown =
+        catchThrowable(() -> service.updateTodoCompletion(nullCompletedCommand));
+
+    // then
+    assertThat(zeroIdThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(nullCompletedThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(todoAccessService, todoRepository);
+  }
+
+  @Test
   @DisplayName("카테고리 이름 수정 시 연결된 삭제되지 않은 To-do들의 카테고리 이름을 새 이름으로 일괄 갱신한다")
   void syncsUpdatedCategoryName() {
     // when
@@ -642,5 +812,11 @@ class TodoCommandServiceTest {
             eq("전공"),
             eq(TodoCommandService.EMPTY_CATEGORY_NAME),
             any(LocalDateTime.class));
+  }
+
+  private static void setCompletedAt(Todo todo, LocalDateTime completedAt) throws Exception {
+    Field completedAtField = Todo.class.getDeclaredField("completedAt");
+    completedAtField.setAccessible(true);
+    completedAtField.set(todo, completedAt);
   }
 }

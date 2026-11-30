@@ -5,6 +5,7 @@ import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.common.response.CommonResponse;
 import com.tomo.common.response.ErrorResponse;
 import com.tomo.todo.controller.docs.TodoApiDocs;
+import com.tomo.todo.dto.request.TodoCompletionUpdateRequest;
 import com.tomo.todo.dto.request.TodoCreateRequest;
 import com.tomo.todo.dto.request.TodoUpdateRequest;
 import com.tomo.todo.dto.response.TodoDetailResponse;
@@ -181,6 +182,34 @@ public class TodoController implements TodoApiDocs {
     todoFacade.deleteTodo(userId, todoId);
 
     LOG.debug("To-do 삭제 완료");
+
+    return CommonResponse.successWithoutData(request.getRequestId());
+  }
+
+  /**
+   * 현재 인증된 사용자의 To-do 완료 상태를 변경한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 상태를 변경할 To-do ID
+   * @param requestBody To-do 완료 상태 변경 요청 본문
+   * @param request HTTP 요청
+   * @return 데이터가 없는 성공 응답
+   * @throws BusinessException 요청 본문이나 필드가 유효하지 않거나 상태를 변경할 수 없는 경우
+   */
+  @Override
+  @PatchMapping("/{todoId}/completion")
+  public CommonResponse<Void> updateTodoCompletion(
+      @AuthenticationPrincipal String userId,
+      @PathVariable("todoId") Long todoId,
+      @Valid @RequestBody(required = false) TodoCompletionUpdateRequest requestBody,
+      HttpServletRequest request) {
+    if (requestBody == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+
+    todoFacade.updateTodoCompletion(requestBody.toCommand(userId, todoId));
+
+    LOG.debug("To-do 완료 상태 변경 완료");
 
     return CommonResponse.successWithoutData(request.getRequestId());
   }
