@@ -4,9 +4,9 @@ import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.service.command.UpdateTodoCommand;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Positive;
-import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import org.hibernate.validator.constraints.CodePointLength;
 
 /**
  * To-do 수정 요청 DTO.
@@ -24,13 +24,13 @@ public record TodoUpdateRequest(
             description = "변경할 제목 (선택, 앞뒤 공백 불가, 1~200자)",
             example = "자료구조 3장 학습",
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-        @Size(min = 1, max = 200)
+        @CodePointLength(min = 1, max = 200)
         String title,
     @Schema(
             description = "카테고리 (선택, 앞뒤 공백 불가, 1~100자)",
             example = "전공",
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-        @Size(min = 1, max = 100)
+        @CodePointLength(min = 1, max = 100)
         String category,
     @Schema(
             description = "우선순위 (선택, HIGH, MEDIUM, LOW)",

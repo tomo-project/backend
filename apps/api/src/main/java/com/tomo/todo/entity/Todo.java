@@ -1,7 +1,5 @@
 package com.tomo.todo.entity;
 
-import com.tomo.common.exception.BusinessException;
-import com.tomo.common.exception.CommonErrorCode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -59,7 +57,19 @@ public class Todo {
 
   protected Todo() {}
 
-  private Todo(
+  /**
+   * 인증 사용자에게 속하는 미완료 To-do를 만든다.
+   *
+   * @param userId 인증 사용자 식별자
+   * @param title 제목
+   * @param categoryName 카테고리명
+   * @param priority 우선순위
+   * @param dueDate 마감일
+   * @param estimatedMinutes 예상 학습시간(분)
+   * @param reminderAt UTC 알림 시각, 미설정 시 null
+   * @param createdAt UTC 생성 시각
+   */
+  public Todo(
       String userId,
       String title,
       String categoryName,
@@ -77,37 +87,6 @@ public class Todo {
     this.reminderAt = reminderAt;
     this.createdAt = createdAt;
     this.updatedAt = createdAt;
-  }
-
-  /**
-   * 인증 사용자에게 속하는 미완료 To-do를 만든다.
-   *
-   * @param userId 인증 사용자 식별자
-   * @param title 제목
-   * @param categoryName 카테고리명
-   * @param priority 우선순위
-   * @param dueDate 마감일
-   * @param estimatedMinutes 예상 학습시간(분)
-   * @param reminderAt UTC 알림 시각, 미설정 시 null
-   * @param createdAt UTC 생성 시각
-   * @return 신규 To-do
-   * @throws BusinessException 예상 학습시간이 양수가 아닌 경우
-   */
-  public static Todo create(
-      String userId,
-      String title,
-      String categoryName,
-      TodoPriority priority,
-      LocalDate dueDate,
-      int estimatedMinutes,
-      LocalDateTime reminderAt,
-      LocalDateTime createdAt) {
-    if (estimatedMinutes <= 0) {
-      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
-    }
-
-    return new Todo(
-        userId, title, categoryName, priority, dueDate, estimatedMinutes, reminderAt, createdAt);
   }
 
   public Long getId() {

@@ -247,8 +247,8 @@ class TodoCommandServiceTest {
   }
 
   @Test
-  @DisplayName("동시 요청으로 DB 무결성 제약 충돌이 발생하면 CONCURRENT_REQUEST_CONFLICT를 던진다")
-  void translatesDataIntegrityViolationToConcurrentConflict() {
+  @DisplayName("생성 시 DB 무결성 위반을 동시 요청 충돌로 변환하지 않는다")
+  void propagatesDataIntegrityViolation() {
     // given
     CreateTodoCommand command =
         new CreateTodoCommand(USER_ID, "자료구조", "전공", TodoPriority.HIGH, DUE_DATE, 60, null);
@@ -259,12 +259,7 @@ class TodoCommandServiceTest {
     Throwable thrown = catchThrowable(() -> service.createTodo(command));
 
     // then
-    assertThat(thrown)
-        .isInstanceOfSatisfying(
-            BusinessException.class,
-            exception ->
-                assertThat(exception.getErrorCode())
-                    .isEqualTo(TodoErrorCode.CONCURRENT_REQUEST_CONFLICT));
+    assertThat(thrown).isInstanceOf(DataIntegrityViolationException.class);
   }
 
   @Test
@@ -273,7 +268,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID,
             "자료구조 2장 학습",
             "전공",
@@ -332,7 +327,7 @@ class TodoCommandServiceTest {
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     LocalDateTime existingReminder = LocalDateTime.of(2026, 10, 6, 9, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID,
             "자료구조 2장 학습",
             "전공",
@@ -436,7 +431,7 @@ class TodoCommandServiceTest {
     // given
     LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
     Todo existing =
-        Todo.create(
+        new Todo(
             USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
     when(todoAccessService.getOwnedTodoForUpdate(USER_ID, TODO_ID)).thenReturn(existing);
     when(todoRepository.updateTodo(

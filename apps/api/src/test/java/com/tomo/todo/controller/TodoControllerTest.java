@@ -261,42 +261,6 @@ class TodoControllerTest {
   }
 
   @Test
-  @DisplayName("동시 요청 충돌이 발생하면 409 CONCURRENT_REQUEST_CONFLICT를 반환한다")
-  void returnsConcurrentRequestConflict() throws Exception {
-    // given
-    String token = accessToken();
-    CreateTodoCommand command =
-        new CreateTodoCommand(
-            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, LocalDate.of(2026, 10, 6), 60, null);
-    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
-    doThrow(new BusinessException(TodoErrorCode.CONCURRENT_REQUEST_CONFLICT))
-        .when(todoFacade)
-        .createTodo(command);
-
-    // when
-    ResultActions result =
-        mockMvc.perform(
-            post(PATH)
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(
-                    """
-                    {
-                      "title": "자료구조 2장 학습",
-                      "category": "전공",
-                      "priority": "HIGH",
-                      "dueDate": "2026-10-06",
-                      "estimatedMinutes": 60
-                    }
-                    """));
-
-    // then
-    result
-        .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.error.code").value("CONCURRENT_REQUEST_CONFLICT"));
-  }
-
-  @Test
   @DisplayName("유효한 JWT와 수정 정보로 요청하면 200과 data 없는 성공 응답을 반환한다")
   void updatesTodo() throws Exception {
     // given

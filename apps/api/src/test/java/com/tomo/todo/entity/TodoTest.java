@@ -1,16 +1,11 @@
 package com.tomo.todo.entity;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.tomo.common.exception.BusinessException;
-import com.tomo.common.exception.CommonErrorCode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 class TodoTest {
   @Test
@@ -20,7 +15,7 @@ class TodoTest {
     LocalDateTime now = LocalDateTime.of(2026, 11, 13, 12, 0);
     // when
     Todo todo =
-        Todo.create(
+        new Todo(
             "owner", "자료구조", "전공", TodoPriority.HIGH, LocalDate.of(2026, 11, 14), 60, null, now);
     // then
     assertThat(todo.getCompletedAt()).isNull();
@@ -30,34 +25,12 @@ class TodoTest {
     assertThat(todo.getUpdatedAt()).isEqualTo(now);
   }
 
-  @ParameterizedTest
-  @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
-  @DisplayName("양수가 아닌 예상 학습시간은 생성 시 거부한다")
-  void rejectsNonpositiveEstimate(int estimatedMinutes) {
-    // when
-    // then
-    assertThatThrownBy(
-            () ->
-                Todo.create(
-                    "owner",
-                    "자료구조",
-                    "전공",
-                    TodoPriority.HIGH,
-                    LocalDate.of(2026, 11, 14),
-                    estimatedMinutes,
-                    null,
-                    LocalDateTime.of(2026, 11, 13, 12, 0)))
-        .isInstanceOf(BusinessException.class)
-        .extracting("errorCode")
-        .isEqualTo(CommonErrorCode.INVALID_REQUEST);
-  }
-
   @Test
   @DisplayName("예상 학습시간의 최소 양수인 1분으로 생성할 수 있다")
   void acceptsMinimumPositiveEstimate() {
     // when
     Todo todo =
-        Todo.create(
+        new Todo(
             "owner",
             "자료구조",
             "전공",

@@ -65,7 +65,6 @@ public interface TodoApiDocs {
           - `400 INVALID_REQUEST`: 요청 본문 누락, 필수 필드 누락, 문자열 공백·길이 제한 위반, 예상 학습시간 1분 미만, 등록되지 않은 카테고리 지정 또는 형식 오류
           - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
           - `403 TODO_CREATE_FORBIDDEN`: To-do를 생성할 권한이 없는 경우
-          - `409 CONCURRENT_REQUEST_CONFLICT`: 동일한 To-do 생성 요청이 동시에 처리되어 충돌이 발생한 경우
           - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
           """,
       security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH),
@@ -173,29 +172,6 @@ public interface TodoApiDocs {
                               "error": {
                                 "code": "TODO_CREATE_FORBIDDEN",
                                 "message": "To-do를 생성할 권한이 없습니다."
-                              },
-                              "meta": {
-                                "requestId": "req_01J9ABCDEF",
-                                "timestamp": "2026-10-06T10:00:00+09:00"
-                              }
-                            }
-                            """))),
-    @ApiResponse(
-        responseCode = "409",
-        description = "동일한 To-do 생성 동시 요청 충돌",
-        content =
-            @Content(
-                mediaType = MediaType.APPLICATION_JSON_VALUE,
-                schema = @Schema(implementation = ErrorResponse.class),
-                examples =
-                    @ExampleObject(
-                        value =
-                            """
-                            {
-                              "success": false,
-                              "error": {
-                                "code": "CONCURRENT_REQUEST_CONFLICT",
-                                "message": "동일한 To-do 생성 요청이 동시에 처리되어 충돌이 발생했습니다."
                               },
                               "meta": {
                                 "requestId": "req_01J9ABCDEF",

@@ -6,9 +6,9 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
-import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import org.hibernate.validator.constraints.CodePointLength;
 
 /**
  * To-do 생성 요청 DTO.
@@ -27,14 +27,14 @@ public record TodoCreateRequest(
             example = "자료구조 2장 학습",
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
-        @Size(max = 200)
+        @CodePointLength(max = 200)
         String title,
     @Schema(
             description = "공부 카테고리 (앞뒤 공백 불가, 1~100자)",
             example = "전공",
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
-        @Size(max = 100)
+        @CodePointLength(max = 100)
         String category,
     @Schema(
             description = "우선순위 (HIGH, MEDIUM, LOW)",

@@ -33,7 +33,7 @@ class TodoPersistenceTest {
     LocalDateTime now = LocalDateTime.of(2026, 11, 13, 12, 0);
     Todo saved =
         todoRepository.save(
-            Todo.create(
+            new Todo(
                 user.getId(),
                 "자료구조",
                 "전공",
@@ -71,7 +71,7 @@ class TodoPersistenceTest {
     LocalDateTime now = LocalDateTime.of(2026, 11, 13, 12, 0);
     Todo saved =
         todoRepository.saveAndFlush(
-            Todo.create(
+            new Todo(
                 user.getId(),
                 "자료구조",
                 "전공",

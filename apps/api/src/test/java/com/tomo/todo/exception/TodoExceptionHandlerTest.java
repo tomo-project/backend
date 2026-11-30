@@ -113,7 +113,6 @@ class TodoExceptionHandlerTest {
         Arguments.of(TodoErrorCode.TODO_DELETE_FORBIDDEN, "TODO_DELETE_FORBIDDEN", 403),
         Arguments.of(TodoErrorCode.TODO_COMPLETION_FORBIDDEN, "TODO_COMPLETION_FORBIDDEN", 403),
         Arguments.of(TodoErrorCode.TODO_NOT_FOUND, "TODO_NOT_FOUND", 404),
-        Arguments.of(TodoErrorCode.CONCURRENT_REQUEST_CONFLICT, "CONCURRENT_REQUEST_CONFLICT", 409),
         Arguments.of(TodoErrorCode.TODO_UPDATE_CONFLICT, "TODO_UPDATE_CONFLICT", 409),
         Arguments.of(TodoErrorCode.TODO_DELETE_CONFLICT, "TODO_DELETE_CONFLICT", 409),
         Arguments.of(TodoErrorCode.TODO_STATE_CONFLICT, "TODO_STATE_CONFLICT", 409));

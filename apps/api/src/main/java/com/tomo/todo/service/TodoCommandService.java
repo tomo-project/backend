@@ -48,7 +48,7 @@ public class TodoCommandService {
    * 사용자 소유의 To-do를 생성한다.
    *
    * @param command To-do 생성 입력 값
-   * @throws BusinessException 입력값이 유효하지 않거나 동시 요청 충돌이 발생한 경우
+   * @throws BusinessException 입력값이 유효하지 않은 경우
    */
   @Transactional
   public void createTodo(CreateTodoCommand command) {
@@ -58,7 +58,7 @@ public class TodoCommandService {
     LocalDateTime utcReminderAt = toUtcLocalDateTime(command.reminderAt());
 
     Todo todo =
-        Todo.create(
+        new Todo(
             command.userId(),
             command.title(),
             command.category(),
@@ -68,12 +68,7 @@ public class TodoCommandService {
             utcReminderAt,
             createdAt);
 
-    try {
-      todoRepository.saveAndFlush(todo);
-    } catch (DataIntegrityViolationException exception) {
-      LOG.debug("To-do 생성 동시 요청 충돌 발생");
-      throw new BusinessException(TodoErrorCode.CONCURRENT_REQUEST_CONFLICT);
-    }
+    todoRepository.saveAndFlush(todo);
   }
 
   /**

@@ -104,7 +104,7 @@ class TodoAccessServiceTest {
   }
 
   private Todo createTodo() {
-    return Todo.create(
+    return new Todo(
         "owner",
         "공부",
         "학습",

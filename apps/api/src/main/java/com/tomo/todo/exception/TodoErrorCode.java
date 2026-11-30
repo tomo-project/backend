@@ -25,9 +25,6 @@ public enum TodoErrorCode implements ErrorCode {
   /** 요청한 To-do가 존재하지 않습니다. */
   TODO_NOT_FOUND(404, "요청한 To-do가 존재하지 않습니다."),
 
-  /** 동일한 To-do 생성 요청이 동시에 처리되어 충돌이 발생했습니다. */
-  CONCURRENT_REQUEST_CONFLICT(409, "동일한 To-do 생성 요청이 동시에 처리되어 충돌이 발생했습니다."),
-
   /** 동일한 To-do에 대한 동시 수정 요청으로 충돌이 발생했습니다. */
   TODO_UPDATE_CONFLICT(409, "동일한 To-do에 대한 동시 수정 요청으로 충돌이 발생했습니다."),
 
@@ -40,6 +37,12 @@ public enum TodoErrorCode implements ErrorCode {
   private final int httpStatus;
   private final String message;
 
+  /**
+   * HTTP 상태와 외부 공개용 오류 메시지를 정의한다.
+   *
+   * @param httpStatus HTTP 상태 코드
+   * @param message 외부 공개용 오류 메시지
+   */
   TodoErrorCode(int httpStatus, String message) {
     this.httpStatus = httpStatus;
     this.message = message;
