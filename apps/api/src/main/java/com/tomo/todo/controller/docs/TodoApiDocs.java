@@ -4,6 +4,7 @@ import com.tomo.common.openapi.OpenApiConfig;
 import com.tomo.common.response.CommonResponse;
 import com.tomo.common.response.ErrorResponse;
 import com.tomo.todo.dto.request.TodoCreateRequest;
+import com.tomo.todo.dto.request.TodoUpdateRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -229,5 +230,242 @@ public interface TodoApiDocs {
   CommonResponse<Void> createTodo(
       @Parameter(hidden = true) String userId,
       @Valid TodoCreateRequest requestBody,
+      @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 인증된 사용자의 To-do를 수정한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 수정할 To-do ID
+   * @param requestBody To-do 수정 요청 본문
+   * @param request HTTP 요청
+   * @return 데이터가 없는 성공 응답
+   */
+  @Operation(
+      summary = "To-do 수정",
+      description =
+          """
+          Access Token으로 인증된 사용자가 본인 소유의 삭제되지 않은 To-do 정보를 부분 또는 전체 수정합니다.
+
+          ### 요청 방법
+          - `PATCH /api/v1/todos/{todoId}`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - `Content-Type: application/json`
+          - 사용자 ID는 인증된 Access Token에서 확인합니다.
+          - Path Parameter로 수정할 `todoId`를 전달하며, Query 입력값은 없습니다.
+
+          ### 요청 필드 및 검증 규칙
+          - `todoId` (Path): 수정할 To-do ID로 `1` 이상의 양의 정수여야 합니다.
+          - `title` (Body): 변경할 To-do 제목으로 선택 항목이며, 전달 시 앞뒤 공백(줄 바꿈 없는 공백 포함) 없이 유니코드 코드 포인트 기준 1~200자여야 합니다.
+          - `category` (Body): 변경할 공부 카테고리 이름으로 선택 항목이며, 전달 시 앞뒤 공백 없이 1~100자이고 현재 인증된 사용자에게 등록된 카테고리여야 합니다.
+          - `priority` (Body): 변경할 우선순위로 선택 항목이며, 전달 시 `HIGH`, `MEDIUM`, `LOW` 중 하나여야 합니다.
+          - `dueDate` (Body): 변경할 마감일로 선택 항목이며, 전달 시 ISO 8601 날짜 형식(`YYYY-MM-DD`)을 사용합니다.
+          - `estimatedMinutes` (Body): 변경할 예상 학습시간(분)으로 선택 항목이며, 전달 시 `1` 이상의 양의 정수여야 합니다.
+          - `reminderAt` (Body): 변경할 알림 시각으로 선택 항목이며, 전달 시 ISO 8601 `date-time` 형식(예: `2026-10-07T18:00:00+09:00`)을 사용하고 서버에는 UTC 기준으로 변환되어 저장됩니다.
+          - 요청 본문이 없거나 변경할 필드가 하나도 전달되지 않은 경우, 또는 전달된 필드가 형식·도메인 조건을 위반하면 `400 INVALID_REQUEST`를 반환합니다.
+
+          ### 권한 검증 및 수정 규칙
+          - 삭제되지 않은 대상 To-do가 존재하지 않으면 `404 TODO_NOT_FOUND`를 반환합니다.
+          - 다른 사용자가 등록한 To-do는 수정할 수 없으며 `403 TODO_UPDATE_FORBIDDEN`을 반환합니다.
+          - 요청에 포함된 필드만 새 값으로 갱신하고 생략된 필드는 기존 값을 유지합니다.
+          - 수정 시각(`updated_at`)은 서버 UTC 시각 기준으로 갱신되며, 동일 To-do에 대한 동시 수정 경합이 감지되면 `409 TODO_UPDATE_CONFLICT`로 차단합니다.
+
+          ### 성공 응답 및 프론트 연동
+          - HTTP 200 응답으로 `data` 필드 없이 `success: true`와 `meta`(`requestId`, `timestamp`)만 반환합니다.
+
+          ### 오류 응답
+          - `400 INVALID_REQUEST`: `todoId` 형식 오류·양의 정수 아님, 요청 본문 누락, 변경 필드 미전달, 문자열 공백·길이 제한 위반, 예상 학습시간 1분 미만 또는 미등록 카테고리 지정
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `403 TODO_UPDATE_FORBIDDEN`: 다른 사용자가 등록한 To-do를 수정하려 한 경우
+          - `404 TODO_NOT_FOUND`: 요청한 To-do가 존재하지 않거나 이미 삭제된 경우
+          - `409 TODO_UPDATE_CONFLICT`: 동일한 To-do에 대한 동시 수정 요청으로 충돌이 발생한 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH),
+      requestBody =
+          @RequestBody(
+              description = "To-do 수정 요청 본문",
+              required = true,
+              content =
+                  @Content(
+                      mediaType = MediaType.APPLICATION_JSON_VALUE,
+                      schema = @Schema(implementation = TodoUpdateRequest.class),
+                      examples =
+                          @ExampleObject(
+                              name = "To-do 수정 요청",
+                              value =
+                                  """
+                                  {
+                                    "title": "자료구조 3장 학습",
+                                    "category": "전공",
+                                    "priority": "MEDIUM",
+                                    "dueDate": "2026-10-07",
+                                    "estimatedMinutes": 90,
+                                    "reminderAt": "2026-10-07T18:00:00+09:00"
+                                  }
+                                  """))))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "To-do 수정 성공 (data 필드 없이 success와 meta만 반환)",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": true,
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "400",
+        description = "요청 필드 또는 도메인 검증 조건 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_REQUEST",
+                                "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token 인증 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "To-do 수정 권한 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_UPDATE_FORBIDDEN",
+                                "message": "다른 사용자가 등록한 To-do를 수정할 권한이 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "404",
+        description = "요청한 To-do가 존재하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_NOT_FOUND",
+                                "message": "요청한 To-do가 존재하지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "409",
+        description = "동일한 To-do 동시 수정 요청 충돌",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_UPDATE_CONFLICT",
+                                "message": "동일한 To-do에 대한 동시 수정 요청으로 충돌이 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<Void> updateTodo(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "To-do ID", example = "1", required = true) Long todoId,
+      @Valid TodoUpdateRequest requestBody,
       @Parameter(hidden = true) HttpServletRequest request);
 }

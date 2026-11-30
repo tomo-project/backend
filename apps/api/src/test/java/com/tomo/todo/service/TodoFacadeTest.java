@@ -12,6 +12,7 @@ import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.service.command.CreateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCommand;
 import java.time.LocalDate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -23,6 +24,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class TodoFacadeTest {
   private static final String USER_ID = "user-id";
+  private static final Long TODO_ID = 1L;
   private static final LocalDate DUE_DATE = LocalDate.of(2026, 10, 6);
 
   @Mock private TodoCommandService todoCommandService;
@@ -126,5 +128,76 @@ class TodoFacadeTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
     verifyNoInteractions(todoCommandService);
+  }
+
+  @Test
+  @DisplayName("To-do 수정 시 카테고리가 전달되면 카테고리 존재 여부를 확인한 뒤 수정 서비스를 호출한다")
+  void updatesTodoWithCategoryCheck() {
+    // given
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(
+            USER_ID, TODO_ID, "자료구조 3장 학습", "전공", TodoPriority.MEDIUM, DUE_DATE, 90, null);
+    when(categoryTodoQueryService.existsUserCategory(USER_ID, "전공")).thenReturn(true);
+
+    // when
+    facade.updateTodo(command);
+
+    // then
+    verify(categoryTodoQueryService).existsUserCategory(USER_ID, "전공");
+    verify(todoCommandService).updateTodo(command);
+  }
+
+  @Test
+  @DisplayName("To-do 수정 시 카테고리가 생략되면 카테고리 조회 없이 수정 서비스를 호출한다")
+  void updatesTodoWithoutCategoryCheckWhenCategoryIsNull() {
+    // given
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(USER_ID, TODO_ID, "자료구조 3장 학습", null, null, null, null, null);
+
+    // when
+    facade.updateTodo(command);
+
+    // then
+    verifyNoInteractions(categoryTodoQueryService);
+    verify(todoCommandService).updateTodo(command);
+  }
+
+  @Test
+  @DisplayName("To-do 수정 시 등록되지 않은 카테고리가 전달되면 INVALID_REQUEST로 거부한다")
+  void rejectsUpdateWithUnregisteredCategory() {
+    // given
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(USER_ID, TODO_ID, null, "미등록", null, null, null, null);
+    when(categoryTodoQueryService.existsUserCategory(USER_ID, "미등록")).thenReturn(false);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.updateTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(todoCommandService);
+  }
+
+  @Test
+  @DisplayName("To-do 수정 시 사용자 ID가 없으면 INVALID_ACCESS_TOKEN으로 거부한다")
+  void rejectsUpdateWithoutUserId() {
+    // given
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(null, TODO_ID, "자료구조 3장 학습", null, null, null, null, null);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.updateTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(categoryTodoQueryService, todoCommandService);
   }
 }

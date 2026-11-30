@@ -5,6 +5,7 @@ import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.service.command.CreateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCommand;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -51,5 +52,30 @@ public class TodoFacade {
     }
 
     todoCommandService.createTodo(command);
+  }
+
+  /**
+   * 인증된 사용자의 To-do를 수정한다.
+   *
+   * @param command To-do 수정 입력 값
+   * @throws BusinessException 인증 정보가 없거나, 입력값·카테고리가 유효하지 않거나, To-do가 존재하지 않거나, 수정 권한이 없거나, 동시 수정
+   *     충돌이 발생한 경우
+   */
+  @Transactional
+  public void updateTodo(UpdateTodoCommand command) {
+    if (command == null || command.userId() == null || command.userId().isBlank()) {
+      LOG.debug("To-do 수정 거부. 인증 사용자 ID 없음");
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+
+    TodoCommandService.validateUpdateCommand(command);
+
+    if (command.category() != null
+        && !categoryTodoQueryService.existsUserCategory(command.userId(), command.category())) {
+      LOG.debug("To-do 수정 거부. 사용자 소유 카테고리가 존재하지 않음");
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+
+    todoCommandService.updateTodo(command);
   }
 }

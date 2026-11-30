@@ -5,12 +5,15 @@ import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.common.response.CommonResponse;
 import com.tomo.todo.controller.docs.TodoApiDocs;
 import com.tomo.todo.dto.request.TodoCreateRequest;
+import com.tomo.todo.dto.request.TodoUpdateRequest;
 import com.tomo.todo.service.TodoFacade;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -55,6 +58,34 @@ public class TodoController implements TodoApiDocs {
     todoFacade.createTodo(requestBody.toCommand(userId));
 
     LOG.debug("To-do 생성 완료");
+
+    return CommonResponse.successWithoutData(request.getRequestId());
+  }
+
+  /**
+   * 현재 인증된 사용자의 To-do를 수정한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 수정할 To-do ID
+   * @param requestBody To-do 수정 요청 본문
+   * @param request HTTP 요청
+   * @return 데이터가 없는 성공 응답
+   * @throws BusinessException 요청 본문이나 필드가 유효하지 않거나 수정할 수 없는 경우
+   */
+  @Override
+  @PatchMapping("/{todoId}")
+  public CommonResponse<Void> updateTodo(
+      @AuthenticationPrincipal String userId,
+      @PathVariable("todoId") Long todoId,
+      @Valid @RequestBody(required = false) TodoUpdateRequest requestBody,
+      HttpServletRequest request) {
+    if (requestBody == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+
+    todoFacade.updateTodo(requestBody.toCommand(userId, todoId));
+
+    LOG.debug("To-do 수정 완료");
 
     return CommonResponse.successWithoutData(request.getRequestId());
   }

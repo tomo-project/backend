@@ -3,10 +3,14 @@ package com.tomo.todo.service;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.Todo;
+import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.command.CreateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCommand;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import org.slf4j.Logger;
@@ -27,14 +31,17 @@ public class TodoCommandService {
   public static final int MAX_CATEGORY_NAME_LENGTH = 100;
 
   private final TodoRepository todoRepository;
+  private final TodoAccessService todoAccessService;
 
   /**
-   * To-do 저장소를 주입받는다.
+   * To-do 저장소와 접근 검증 서비스를 주입받는다.
    *
    * @param todoRepository To-do 저장소
+   * @param todoAccessService To-do 소유권 및 존재 검증 서비스
    */
-  public TodoCommandService(TodoRepository todoRepository) {
+  public TodoCommandService(TodoRepository todoRepository, TodoAccessService todoAccessService) {
     this.todoRepository = todoRepository;
+    this.todoAccessService = todoAccessService;
   }
 
   /**
@@ -48,14 +55,7 @@ public class TodoCommandService {
     validateCreateCommand(command);
 
     LocalDateTime createdAt = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
-    LocalDateTime utcReminderAt =
-        command.reminderAt() == null
-            ? null
-            : command
-                .reminderAt()
-                .withOffsetSameInstant(ZoneOffset.UTC)
-                .toLocalDateTime()
-                .truncatedTo(ChronoUnit.MICROS);
+    LocalDateTime utcReminderAt = toUtcLocalDateTime(command.reminderAt());
 
     Todo todo =
         Todo.create(
@@ -77,6 +77,59 @@ public class TodoCommandService {
   }
 
   /**
+   * 사용자 소유의 삭제되지 않은 To-do를 수정한다.
+   *
+   * @param command To-do 수정 입력 값
+   * @throws BusinessException 입력값이 유효하지 않거나, To-do가 존재하지 않거나, 수정 권한이 없거나, 동시 수정 충돌이 발생한 경우
+   */
+  @Transactional
+  public void updateTodo(UpdateTodoCommand command) {
+    validateUpdateCommand(command);
+
+    Todo existing = todoAccessService.getOwnedTodoForUpdate(command.userId(), command.todoId());
+
+    String nextTitle = command.title() != null ? command.title() : existing.getTitle();
+    String nextCategory =
+        command.category() != null ? command.category() : existing.getCategoryName();
+    TodoPriority nextPriority =
+        command.priority() != null ? command.priority() : existing.getPriority();
+    LocalDate nextDueDate = command.dueDate() != null ? command.dueDate() : existing.getDueDate();
+    int nextEstimatedMinutes =
+        command.estimatedMinutes() != null
+            ? command.estimatedMinutes()
+            : existing.getEstimatedMinutes();
+    LocalDateTime nextReminderAt =
+        command.reminderAt() != null
+            ? toUtcLocalDateTime(command.reminderAt())
+            : existing.getReminderAt();
+    LocalDateTime nextUpdatedAt = nextUpdatedAt(existing.getUpdatedAt());
+
+    int updatedCount;
+    try {
+      updatedCount =
+          todoRepository.updateTodo(
+              command.todoId(),
+              command.userId(),
+              existing.getUpdatedAt(),
+              nextTitle,
+              nextCategory,
+              nextPriority,
+              nextDueDate,
+              nextEstimatedMinutes,
+              nextReminderAt,
+              nextUpdatedAt);
+    } catch (DataIntegrityViolationException exception) {
+      LOG.debug("To-do 수정 동시 요청 제약 조건 충돌 발생");
+      throw new BusinessException(TodoErrorCode.TODO_UPDATE_CONFLICT);
+    }
+
+    if (updatedCount != 1) {
+      LOG.debug("To-do 수정 동시 요청 상태 충돌 발생");
+      throw new BusinessException(TodoErrorCode.TODO_UPDATE_CONFLICT);
+    }
+  }
+
+  /**
    * To-do 생성 요청 값이 유효성 검증 조건을 충족하는지 확인한다.
    *
    * @param command 검증할 To-do 생성 Command
@@ -93,6 +146,52 @@ public class TodoCommandService {
       LOG.debug("To-do 생성 요청 유효성 검증 실패");
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
+  }
+
+  /**
+   * To-do 수정 요청 값이 유효성 검증 조건을 충족하는지 확인한다.
+   *
+   * @param command 검증할 To-do 수정 Command
+   * @throws BusinessException todoId가 유효하지 않거나, 변경할 필드가 하나도 없거나, 전달된 필드가 형식·도메인 조건을 위반한 경우
+   */
+  public static void validateUpdateCommand(UpdateTodoCommand command) {
+    if (command == null
+        || command.todoId() == null
+        || command.todoId() <= 0
+        || !hasAnyUpdatableField(command)
+        || (command.title() != null && !isValidText(command.title(), MAX_TITLE_LENGTH))
+        || (command.category() != null
+            && !isValidText(command.category(), MAX_CATEGORY_NAME_LENGTH))
+        || (command.estimatedMinutes() != null && command.estimatedMinutes() <= 0)) {
+      LOG.debug("To-do 수정 요청 유효성 검증 실패");
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  private static boolean hasAnyUpdatableField(UpdateTodoCommand command) {
+    return command.title() != null
+        || command.category() != null
+        || command.priority() != null
+        || command.dueDate() != null
+        || command.estimatedMinutes() != null
+        || command.reminderAt() != null;
+  }
+
+  private static LocalDateTime toUtcLocalDateTime(OffsetDateTime dateTime) {
+    return dateTime == null
+        ? null
+        : dateTime
+            .withOffsetSameInstant(ZoneOffset.UTC)
+            .toLocalDateTime()
+            .truncatedTo(ChronoUnit.MICROS);
+  }
+
+  private static LocalDateTime nextUpdatedAt(LocalDateTime previousUpdatedAt) {
+    LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+    if (previousUpdatedAt != null && !now.isAfter(previousUpdatedAt)) {
+      return previousUpdatedAt.plusNanos(1000L);
+    }
+    return now;
   }
 
   private static boolean isValidText(String text, int maxLength) {

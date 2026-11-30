@@ -3,6 +3,7 @@ package com.tomo.todo.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -14,6 +15,7 @@ import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.command.CreateTodoCommand;
+import com.tomo.todo.service.command.UpdateTodoCommand;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -30,15 +32,17 @@ import org.springframework.dao.DataIntegrityViolationException;
 @ExtendWith(MockitoExtension.class)
 class TodoCommandServiceTest {
   private static final String USER_ID = "user-id";
+  private static final Long TODO_ID = 1L;
   private static final LocalDate DUE_DATE = LocalDate.of(2026, 10, 6);
 
   @Mock private TodoRepository todoRepository;
+  @Mock private TodoAccessService todoAccessService;
 
   private TodoCommandService service;
 
   @BeforeEach
   void setUp() {
-    service = new TodoCommandService(todoRepository);
+    service = new TodoCommandService(todoRepository, todoAccessService);
   }
 
   @Test
@@ -261,5 +265,204 @@ class TodoCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(TodoErrorCode.CONCURRENT_REQUEST_CONFLICT));
+  }
+
+  @Test
+  @DisplayName("모든 수정 필드가 전달되면 각 필드를 갱신하고 알림 시각을 UTC로 변환해 수정한다")
+  void updatesTodoAllFields() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID,
+            "자료구조 2장 학습",
+            "전공",
+            TodoPriority.HIGH,
+            DUE_DATE,
+            60,
+            LocalDateTime.of(2026, 10, 6, 9, 0, 0),
+            previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForUpdate(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.updateTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            eq("자료구조 3장 학습"),
+            eq("교양"),
+            eq(TodoPriority.MEDIUM),
+            eq(LocalDate.of(2026, 10, 7)),
+            eq(90),
+            eq(LocalDateTime.of(2026, 10, 7, 9, 0, 0)),
+            any(LocalDateTime.class)))
+        .thenReturn(1);
+
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(
+            USER_ID,
+            TODO_ID,
+            "자료구조 3장 학습",
+            "교양",
+            TodoPriority.MEDIUM,
+            LocalDate.of(2026, 10, 7),
+            90,
+            OffsetDateTime.of(2026, 10, 7, 18, 0, 0, 0, ZoneOffset.ofHours(9)));
+
+    // when
+    service.updateTodo(command);
+
+    // then
+    verify(todoRepository)
+        .updateTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            eq("자료구조 3장 학습"),
+            eq("교양"),
+            eq(TodoPriority.MEDIUM),
+            eq(LocalDate.of(2026, 10, 7)),
+            eq(90),
+            eq(LocalDateTime.of(2026, 10, 7, 9, 0, 0)),
+            any(LocalDateTime.class));
+  }
+
+  @Test
+  @DisplayName("일부 필드만 전달되면 생략된 필드는 기존 값을 유지하여 수정한다")
+  void updatesTodoPartialFields() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    LocalDateTime existingReminder = LocalDateTime.of(2026, 10, 6, 9, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID,
+            "자료구조 2장 학습",
+            "전공",
+            TodoPriority.HIGH,
+            DUE_DATE,
+            60,
+            existingReminder,
+            previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForUpdate(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.updateTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            eq("자료구조 3장 학습"),
+            eq("전공"),
+            eq(TodoPriority.HIGH),
+            eq(DUE_DATE),
+            eq(60),
+            eq(existingReminder),
+            any(LocalDateTime.class)))
+        .thenReturn(1);
+
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(USER_ID, TODO_ID, "자료구조 3장 학습", null, null, null, null, null);
+
+    // when
+    service.updateTodo(command);
+
+    // then
+    verify(todoRepository)
+        .updateTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            eq("자료구조 3장 학습"),
+            eq("전공"),
+            eq(TodoPriority.HIGH),
+            eq(DUE_DATE),
+            eq(60),
+            eq(existingReminder),
+            any(LocalDateTime.class));
+  }
+
+  @Test
+  @DisplayName("To-do 수정 시 변경할 필드가 하나도 없으면 INVALID_REQUEST를 던진다")
+  void rejectsUpdateWithNoFields() {
+    // given
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(USER_ID, TODO_ID, null, null, null, null, null, null);
+
+    // when
+    Throwable thrown = catchThrowable(() -> service.updateTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(todoAccessService, todoRepository);
+  }
+
+  @Test
+  @DisplayName("To-do 수정 시 todoId가 양수가 아니거나 전달된 필드가 유효하지 않으면 INVALID_REQUEST를 던진다")
+  void rejectsInvalidUpdateFields() {
+    // given
+    UpdateTodoCommand zeroIdCommand =
+        new UpdateTodoCommand(USER_ID, 0L, "자료구조 3장 학습", null, null, null, null, null);
+    UpdateTodoCommand badTitleCommand =
+        new UpdateTodoCommand(USER_ID, TODO_ID, " 앞뒤공백 ", null, null, null, null, null);
+    UpdateTodoCommand badEstimateCommand =
+        new UpdateTodoCommand(USER_ID, TODO_ID, null, null, null, null, 0, null);
+
+    // when
+    Throwable zeroIdThrown = catchThrowable(() -> service.updateTodo(zeroIdCommand));
+    Throwable badTitleThrown = catchThrowable(() -> service.updateTodo(badTitleCommand));
+    Throwable badEstimateThrown = catchThrowable(() -> service.updateTodo(badEstimateCommand));
+
+    // then
+    assertThat(zeroIdThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(badTitleThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(badEstimateThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(todoAccessService, todoRepository);
+  }
+
+  @Test
+  @DisplayName("동시 수정으로 갱신된 행 수가 0이면 TODO_UPDATE_CONFLICT를 던진다")
+  void throwsUpdateConflictWhenZeroRowsUpdated() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        Todo.create(
+            USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null, previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForUpdate(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.updateTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            eq("자료구조 3장 학습"),
+            eq("전공"),
+            eq(TodoPriority.HIGH),
+            eq(DUE_DATE),
+            eq(60),
+            eq(null),
+            any(LocalDateTime.class)))
+        .thenReturn(0);
+
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(USER_ID, TODO_ID, "자료구조 3장 학습", null, null, null, null, null);
+
+    // when
+    Throwable thrown = catchThrowable(() -> service.updateTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_UPDATE_CONFLICT));
   }
 }
