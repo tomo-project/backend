@@ -414,6 +414,7 @@ public interface CategoryApiDocs {
           - 다른 사용자가 등록한 카테고리는 수정할 수 없으며 `403 CATEGORY_UPDATE_FORBIDDEN`을 반환합니다.
           - 기존 이름과 동일하거나 동일 사용자 내에 이미 존재하는 이름으로 변경하려 하면 `409 CATEGORY_ALREADY_EXISTS`를 반환합니다.
           - 수정 시각(`updated_at`)은 서버 UTC 시각 기준으로 갱신되며, 동일 카테고리에 대한 동시 수정 경합이 감지되면 `409 CATEGORY_UPDATE_CONFLICT`로 차단합니다.
+          - 카테고리 이름이 수정되면 해당 카테고리 이름을 참조하던 사용자의 삭제되지 않은 To-do들의 카테고리 이름(`category_nm`)도 새 이름으로 함께 변경됩니다.
 
           ### 성공 응답 및 프론트 연동
           - HTTP 200 응답으로 `data` 필드 없이 `success: true`와 `meta`(`requestId`, `timestamp`)만 반환합니다.
@@ -655,6 +656,7 @@ public interface CategoryApiDocs {
           - 대상 카테고리가 존재하지 않으면 `404 CATEGORY_NOT_FOUND`를 반환합니다.
           - 다른 사용자가 등록한 카테고리는 삭제할 수 없으며 `403 CATEGORY_DELETE_FORBIDDEN`을 반환합니다.
           - 동일한 카테고리에 대한 동시 삭제 요청으로 이미 삭제된 상태가 감지되면 `409 CATEGORY_DELETE_CONFLICT`를 반환합니다.
+          - 카테고리가 삭제되면 해당 카테고리를 참조하던 사용자의 삭제되지 않은 To-do들의 카테고리 이름(`category_nm`)은 빈 문자열(`""`)로 초기화되어 조회 시 빈 문자열로 반환됩니다.
 
           ### 성공 응답 및 프론트 연동
           - HTTP 200 응답으로 `data` 필드 없이 `success: true`와 `meta`(`requestId`, `timestamp`)만 반환합니다.

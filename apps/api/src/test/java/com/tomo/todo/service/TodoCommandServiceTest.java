@@ -536,4 +536,31 @@ class TodoCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_UPDATE_CONFLICT));
   }
+
+  @Test
+  @DisplayName("카테고리 이름 수정 시 연결된 삭제되지 않은 To-do들의 카테고리 이름을 새 이름으로 일괄 갱신한다")
+  void syncsUpdatedCategoryName() {
+    // when
+    service.syncUpdatedCategoryName(USER_ID, "전공", "교양");
+
+    // then
+    verify(todoRepository)
+        .updateCategoryNameByUserIdAndCategoryName(
+            eq(USER_ID), eq("전공"), eq("교양"), any(LocalDateTime.class));
+  }
+
+  @Test
+  @DisplayName("카테고리 삭제 시 연결된 삭제되지 않은 To-do들의 카테고리 이름을 빈 문자열로 초기화한다")
+  void clearsDeletedCategoryName() {
+    // when
+    service.clearDeletedCategoryName(USER_ID, "전공");
+
+    // then
+    verify(todoRepository)
+        .updateCategoryNameByUserIdAndCategoryName(
+            eq(USER_ID),
+            eq("전공"),
+            eq(TodoCommandService.EMPTY_CATEGORY_NAME),
+            any(LocalDateTime.class));
+  }
 }

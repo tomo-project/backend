@@ -11,6 +11,7 @@ import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.todo.service.model.TodoListResult;
 import com.tomo.todo.service.query.TodoCalendarQuery;
 import com.tomo.todo.service.query.TodoListQuery;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +34,9 @@ public class TodoFacade {
    * @param todoQueryService To-do 조회 서비스
    * @param categoryTodoQueryService 공부 카테고리 존재 조회 인터페이스
    */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "Spring이 관리하는 서비스 빈을 공유 의존성으로 주입받는다.")
   public TodoFacade(
       TodoCommandService todoCommandService,
       TodoQueryService todoQueryService,

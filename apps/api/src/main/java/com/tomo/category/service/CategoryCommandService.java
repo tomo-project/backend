@@ -25,17 +25,21 @@ public class CategoryCommandService {
   public static final int MAX_NAME_LENGTH = 100;
 
   private final CategoryRepository categoryRepository;
+  private final CategoryTodoSyncPort categoryTodoSyncPort;
 
   /**
-   * 카테고리 저장소를 주입받는다.
+   * 카테고리 저장소와 To-do 카테고리 이름 동기화 포트를 주입받는다.
    *
    * @param categoryRepository 카테고리 저장소
+   * @param categoryTodoSyncPort To-do 카테고리 이름 동기화 포트
    */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
-      justification = "Spring이 관리하는 JPA Repository를 공유 의존성으로 주입받는다.")
-  public CategoryCommandService(CategoryRepository categoryRepository) {
+      justification = "Spring이 관리하는 JPA Repository와 포트를 공유 의존성으로 주입받는다.")
+  public CategoryCommandService(
+      CategoryRepository categoryRepository, CategoryTodoSyncPort categoryTodoSyncPort) {
     this.categoryRepository = categoryRepository;
+    this.categoryTodoSyncPort = categoryTodoSyncPort;
   }
 
   /**
@@ -65,7 +69,7 @@ public class CategoryCommandService {
   }
 
   /**
-   * 사용자 소유의 공부 카테고리 이름을 수정한다.
+   * 사용자 소유의 공부 카테고리 이름을 수정하고 연결된 To-do의 카테고리 이름도 함께 갱신한다.
    *
    * @param userId 인증된 사용자 ID
    * @param categoryId 수정할 카테고리 ID
@@ -117,10 +121,12 @@ public class CategoryCommandService {
       LOG.debug("카테고리 수정 동시 요청 상태 충돌 발생");
       throw new BusinessException(CategoryErrorCode.CATEGORY_UPDATE_CONFLICT);
     }
+
+    categoryTodoSyncPort.syncUpdatedCategoryName(userId, snapshot.categoryName(), categoryName);
   }
 
   /**
-   * 사용자 소유의 공부 카테고리를 삭제한다.
+   * 사용자 소유의 공부 카테고리를 삭제하고 연결된 To-do의 카테고리 이름을 빈 문자열로 초기화한다.
    *
    * @param userId 인증된 사용자 ID
    * @param categoryId 삭제할 카테고리 ID
@@ -149,6 +155,8 @@ public class CategoryCommandService {
       LOG.debug("카테고리 삭제 동시 요청 충돌 발생");
       throw new BusinessException(CategoryErrorCode.CATEGORY_DELETE_CONFLICT);
     }
+
+    categoryTodoSyncPort.clearDeletedCategoryName(userId, snapshot.categoryName());
   }
 
   /**

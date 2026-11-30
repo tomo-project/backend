@@ -32,12 +32,13 @@ class CategoryCommandServiceTest {
   private static final LocalDateTime SNAPSHOT_UPDATED_AT = LocalDateTime.of(2026, 11, 26, 0, 0, 0);
 
   @Mock private CategoryRepository categoryRepository;
+  @Mock private CategoryTodoSyncPort categoryTodoSyncPort;
 
   private CategoryCommandService service;
 
   @BeforeEach
   void setUp() {
-    service = new CategoryCommandService(categoryRepository);
+    service = new CategoryCommandService(categoryRepository, categoryTodoSyncPort);
   }
 
   @Test
@@ -220,7 +221,7 @@ class CategoryCommandServiceTest {
   }
 
   @Test
-  @DisplayName("본인 소유 카테고리를 중복되지 않은 이름으로 수정하면 저장소 UPDATE를 수행한다")
+  @DisplayName("본인 소유 카테고리를 중복되지 않은 이름으로 수정하면 저장소 UPDATE와 To-do 카테고리 이름 동기화를 수행한다")
   void updatesCategory() {
     // given
     when(categoryRepository.findSnapshotById(CATEGORY_ID))
@@ -248,6 +249,7 @@ class CategoryCommandServiceTest {
             eq(SNAPSHOT_UPDATED_AT),
             eq("교양"),
             any(LocalDateTime.class));
+    verify(categoryTodoSyncPort).syncUpdatedCategoryName(USER_ID, "전공", "교양");
   }
 
   @Test
@@ -263,7 +265,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
 
-    verifyNoInteractions(categoryRepository);
+    verifyNoInteractions(categoryRepository, categoryTodoSyncPort);
   }
 
   @Test
@@ -279,7 +281,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
 
-    verifyNoInteractions(categoryRepository);
+    verifyNoInteractions(categoryRepository, categoryTodoSyncPort);
   }
 
   @Test
@@ -298,6 +300,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_NOT_FOUND));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 
   @Test
@@ -319,6 +322,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_UPDATE_FORBIDDEN));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 
   @Test
@@ -339,6 +343,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_ALREADY_EXISTS));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 
   @Test
@@ -360,6 +365,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_ALREADY_EXISTS));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 
   @Test
@@ -389,6 +395,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_UPDATE_CONFLICT));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 
   @Test
@@ -418,10 +425,11 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_UPDATE_CONFLICT));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 
   @Test
-  @DisplayName("본인 소유 카테고리를 삭제하면 저장소 DELETE를 수행한다")
+  @DisplayName("본인 소유 카테고리를 삭제하면 저장소 DELETE와 To-do 카테고리 이름 빈 문자열 초기화를 수행한다")
   void deletesCategory() {
     // given
     when(categoryRepository.findSnapshotById(CATEGORY_ID))
@@ -434,6 +442,7 @@ class CategoryCommandServiceTest {
 
     // then
     verify(categoryRepository).deleteByIdAndUserId(CATEGORY_ID, USER_ID);
+    verify(categoryTodoSyncPort).clearDeletedCategoryName(USER_ID, "전공");
   }
 
   @Test
@@ -450,7 +459,7 @@ class CategoryCommandServiceTest {
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.INVALID_CATEGORY_ID));
 
-    verifyNoInteractions(categoryRepository);
+    verifyNoInteractions(categoryRepository, categoryTodoSyncPort);
   }
 
   @Test
@@ -469,6 +478,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_NOT_FOUND));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 
   @Test
@@ -490,6 +500,7 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_DELETE_FORBIDDEN));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 
   @Test
@@ -511,5 +522,6 @@ class CategoryCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(CategoryErrorCode.CATEGORY_DELETE_CONFLICT));
+    verifyNoInteractions(categoryTodoSyncPort);
   }
 }

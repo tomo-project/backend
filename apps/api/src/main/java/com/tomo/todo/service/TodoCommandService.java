@@ -1,5 +1,6 @@
 package com.tomo.todo.service;
 
+import com.tomo.category.service.CategoryTodoSyncPort;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.Todo;
@@ -21,7 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** To-do 생성·수정을 수행한다. */
 @Service
-public class TodoCommandService {
+public class TodoCommandService implements CategoryTodoSyncPort {
   private static final Logger LOG = LoggerFactory.getLogger(TodoCommandService.class);
 
   /** To-do 제목 최대 길이. */
@@ -29,6 +30,9 @@ public class TodoCommandService {
 
   /** 공부 카테고리 이름 최대 길이. */
   public static final int MAX_CATEGORY_NAME_LENGTH = 100;
+
+  /** 삭제된 카테고리를 대체하는 빈 문자열. */
+  public static final String EMPTY_CATEGORY_NAME = "";
 
   private final TodoRepository todoRepository;
   private final TodoAccessService todoAccessService;
@@ -132,6 +136,36 @@ public class TodoCommandService {
       LOG.debug("To-do 수정 동시 요청 상태 충돌 발생");
       throw new BusinessException(TodoErrorCode.TODO_UPDATE_CONFLICT);
     }
+  }
+
+  /**
+   * 사용자의 기존 카테고리 이름이 기록된 삭제되지 않은 To-do들의 카테고리 이름을 새 이름으로 일괄 갱신한다.
+   *
+   * @param userId 사용자 식별자
+   * @param previousCategoryName 변경 전 카테고리 이름
+   * @param newCategoryName 변경할 카테고리 이름
+   */
+  @Override
+  @Transactional
+  public void syncUpdatedCategoryName(
+      String userId, String previousCategoryName, String newCategoryName) {
+    LocalDateTime updatedAt = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+    todoRepository.updateCategoryNameByUserIdAndCategoryName(
+        userId, previousCategoryName, newCategoryName, updatedAt);
+  }
+
+  /**
+   * 사용자의 삭제된 카테고리 이름이 기록된 삭제되지 않은 To-do들의 카테고리 이름을 빈 문자열로 초기화한다.
+   *
+   * @param userId 사용자 식별자
+   * @param deletedCategoryName 삭제된 카테고리 이름
+   */
+  @Override
+  @Transactional
+  public void clearDeletedCategoryName(String userId, String deletedCategoryName) {
+    LocalDateTime updatedAt = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+    todoRepository.updateCategoryNameByUserIdAndCategoryName(
+        userId, deletedCategoryName, EMPTY_CATEGORY_NAME, updatedAt);
   }
 
   /**

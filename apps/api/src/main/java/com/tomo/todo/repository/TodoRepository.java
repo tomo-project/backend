@@ -68,6 +68,26 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
       @Param("updatedAt") LocalDateTime updatedAt);
 
   /**
+   * 사용자의 특정 카테고리 이름을 가진 삭제되지 않은 To-do들의 카테고리 이름을 일괄 변경한다.
+   *
+   * @param userId 소유자 식별자
+   * @param previousCategoryName 변경 전 카테고리 이름
+   * @param newCategoryName 변경 후 카테고리 이름(삭제 시 빈 문자열)
+   * @param updatedAt 새 수정 시각(UTC)
+   * @return 갱신된 DB 행 수
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      "update Todo t set t.categoryName = :newCategoryName, t.updatedAt = :updatedAt "
+          + "where t.userId = :userId and t.categoryName = :previousCategoryName "
+          + "and t.deletedAt is null")
+  int updateCategoryNameByUserIdAndCategoryName(
+      @Param("userId") String userId,
+      @Param("previousCategoryName") String previousCategoryName,
+      @Param("newCategoryName") String newCategoryName,
+      @Param("updatedAt") LocalDateTime updatedAt);
+
+  /**
    * 사용자 소유의 삭제되지 않은 To-do 목록을 생성일시 최신순(동률 시 우선순위 높은 순)으로 페이지 조회한다.
    *
    * @param userId 소유자 식별자
