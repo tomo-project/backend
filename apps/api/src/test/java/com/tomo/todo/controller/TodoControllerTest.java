@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -305,6 +306,37 @@ class TodoControllerTest {
                 90,
                 OffsetDateTime.parse("2026-10-07T18:00:00+09:00")
                     .withOffsetSameInstant(ZoneOffset.UTC)));
+  }
+
+  @Test
+  @DisplayName("수정 요청에 reminderAt null을 명시하면 기존 알림을 해제하도록 전달한다")
+  void clearsReminderWhenExplicitlyNull() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            patch(PATH + "/1")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reminderAt\":null}"));
+
+    // then
+    result.andExpect(status().isOk());
+    verify(todoFacade)
+        .updateTodo(
+            new UpdateTodoCommand(
+                USER_ID,
+                1L,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Set.of(UpdateTodoCommand.Field.REMINDER_AT)));
   }
 
   @Test

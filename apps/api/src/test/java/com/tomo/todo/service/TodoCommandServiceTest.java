@@ -20,6 +20,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -372,6 +373,64 @@ class TodoCommandServiceTest {
   }
 
   @Test
+  @DisplayName("알림 시각을 명시적으로 null로 수정하면 기존 알림을 해제한다")
+  void clearsReminderWhenExplicitlyNull() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 0, 0);
+    Todo existing =
+        new Todo(
+            USER_ID,
+            "자료구조 2장 학습",
+            "전공",
+            TodoPriority.HIGH,
+            DUE_DATE,
+            60,
+            LocalDateTime.of(2026, 10, 6, 9, 0, 0),
+            previousUpdatedAt);
+    when(todoAccessService.getOwnedTodoForUpdate(USER_ID, TODO_ID)).thenReturn(existing);
+    when(todoRepository.updateTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            eq("자료구조 2장 학습"),
+            eq("전공"),
+            eq(TodoPriority.HIGH),
+            eq(DUE_DATE),
+            eq(60),
+            eq(null),
+            any(LocalDateTime.class)))
+        .thenReturn(1);
+    UpdateTodoCommand command =
+        new UpdateTodoCommand(
+            USER_ID,
+            TODO_ID,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Set.of(UpdateTodoCommand.Field.REMINDER_AT));
+
+    // when
+    service.updateTodo(command);
+
+    // then
+    verify(todoRepository)
+        .updateTodo(
+            eq(TODO_ID),
+            eq(USER_ID),
+            eq(previousUpdatedAt),
+            eq("자료구조 2장 학습"),
+            eq("전공"),
+            eq(TodoPriority.HIGH),
+            eq(DUE_DATE),
+            eq(60),
+            eq(null),
+            any(LocalDateTime.class));
+  }
+
+  @Test
   @DisplayName("To-do 수정 시 변경할 필드가 하나도 없으면 INVALID_REQUEST를 던진다")
   void rejectsUpdateWithNoFields() {
     // given
@@ -398,12 +457,24 @@ class TodoCommandServiceTest {
         new UpdateTodoCommand(USER_ID, 0L, "자료구조 3장 학습", null, null, null, null, null);
     UpdateTodoCommand badTitleCommand =
         new UpdateTodoCommand(USER_ID, TODO_ID, " 앞뒤공백 ", null, null, null, null, null);
+    UpdateTodoCommand nullTitleCommand =
+        new UpdateTodoCommand(
+            USER_ID,
+            TODO_ID,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Set.of(UpdateTodoCommand.Field.TITLE));
     UpdateTodoCommand badEstimateCommand =
         new UpdateTodoCommand(USER_ID, TODO_ID, null, null, null, null, 0, null);
 
     // when
     Throwable zeroIdThrown = catchThrowable(() -> service.updateTodo(zeroIdCommand));
     Throwable badTitleThrown = catchThrowable(() -> service.updateTodo(badTitleCommand));
+    Throwable nullTitleThrown = catchThrowable(() -> service.updateTodo(nullTitleCommand));
     Throwable badEstimateThrown = catchThrowable(() -> service.updateTodo(badEstimateCommand));
 
     // then
@@ -413,6 +484,11 @@ class TodoCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
     assertThat(badTitleThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(nullTitleThrown)
         .isInstanceOfSatisfying(
             BusinessException.class,
             exception ->

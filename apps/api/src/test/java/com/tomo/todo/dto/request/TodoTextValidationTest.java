@@ -22,7 +22,9 @@ class TodoTextValidationTest {
     TodoCreateRequest create =
         new TodoCreateRequest(
             title, category, TodoPriority.HIGH, LocalDate.of(2026, 11, 30), 1, null);
-    TodoUpdateRequest update = new TodoUpdateRequest(title, category, null, null, null, null);
+    TodoUpdateRequest update = new TodoUpdateRequest();
+    update.setTitle(title);
+    update.setCategory(category);
 
     try (ValidatorFactory factory = Validation.buildDefaultValidatorFactory()) {
       Validator validator = factory.getValidator();

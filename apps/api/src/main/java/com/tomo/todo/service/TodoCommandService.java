@@ -83,18 +83,28 @@ public class TodoCommandService {
 
     Todo existing = todoAccessService.getOwnedTodoForUpdate(command.userId(), command.todoId());
 
-    String nextTitle = command.title() != null ? command.title() : existing.getTitle();
+    String nextTitle =
+        command.providedFields().contains(UpdateTodoCommand.Field.TITLE)
+            ? command.title()
+            : existing.getTitle();
     String nextCategory =
-        command.category() != null ? command.category() : existing.getCategoryName();
+        command.providedFields().contains(UpdateTodoCommand.Field.CATEGORY)
+            ? command.category()
+            : existing.getCategoryName();
     TodoPriority nextPriority =
-        command.priority() != null ? command.priority() : existing.getPriority();
-    LocalDate nextDueDate = command.dueDate() != null ? command.dueDate() : existing.getDueDate();
+        command.providedFields().contains(UpdateTodoCommand.Field.PRIORITY)
+            ? command.priority()
+            : existing.getPriority();
+    LocalDate nextDueDate =
+        command.providedFields().contains(UpdateTodoCommand.Field.DUE_DATE)
+            ? command.dueDate()
+            : existing.getDueDate();
     int nextEstimatedMinutes =
-        command.estimatedMinutes() != null
+        command.providedFields().contains(UpdateTodoCommand.Field.ESTIMATED_MINUTES)
             ? command.estimatedMinutes()
             : existing.getEstimatedMinutes();
     LocalDateTime nextReminderAt =
-        command.reminderAt() != null
+        command.providedFields().contains(UpdateTodoCommand.Field.REMINDER_AT)
             ? toUtcLocalDateTime(command.reminderAt())
             : existing.getReminderAt();
     LocalDateTime nextUpdatedAt = nextUpdatedAt(existing.getUpdatedAt());
@@ -154,22 +164,23 @@ public class TodoCommandService {
         || command.todoId() == null
         || command.todoId() <= 0
         || !hasAnyUpdatableField(command)
-        || (command.title() != null && !isValidText(command.title(), MAX_TITLE_LENGTH))
-        || (command.category() != null
+        || (command.providedFields().contains(UpdateTodoCommand.Field.TITLE)
+            && !isValidText(command.title(), MAX_TITLE_LENGTH))
+        || (command.providedFields().contains(UpdateTodoCommand.Field.CATEGORY)
             && !isValidText(command.category(), MAX_CATEGORY_NAME_LENGTH))
-        || (command.estimatedMinutes() != null && command.estimatedMinutes() <= 0)) {
+        || (command.providedFields().contains(UpdateTodoCommand.Field.PRIORITY)
+            && command.priority() == null)
+        || (command.providedFields().contains(UpdateTodoCommand.Field.DUE_DATE)
+            && command.dueDate() == null)
+        || (command.providedFields().contains(UpdateTodoCommand.Field.ESTIMATED_MINUTES)
+            && (command.estimatedMinutes() == null || command.estimatedMinutes() <= 0))) {
       LOG.debug("To-do 수정 요청 유효성 검증 실패");
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
   }
 
   private static boolean hasAnyUpdatableField(UpdateTodoCommand command) {
-    return command.title() != null
-        || command.category() != null
-        || command.priority() != null
-        || command.dueDate() != null
-        || command.estimatedMinutes() != null
-        || command.reminderAt() != null;
+    return !command.providedFields().isEmpty();
   }
 
   private static LocalDateTime toUtcLocalDateTime(OffsetDateTime dateTime) {
