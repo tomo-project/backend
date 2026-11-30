@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomo.common.exception.BusinessException;
+import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.common.exception.GlobalExceptionHandler;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
@@ -86,7 +87,7 @@ class TodoExceptionHandlerTest {
   }
 
   @Test
-  @DisplayName("예상 시간 도메인 검증 실패는 서버 오류 대신 400으로 반환한다")
+  @DisplayName("예상 시간 도메인 검증 실패는 서버 오류 대신 400 INVALID_REQUEST로 반환한다")
   void handlesInvalidEstimate() throws Exception {
     // when
     MockHttpServletResponse response =
@@ -100,7 +101,7 @@ class TodoExceptionHandlerTest {
                 .path("error")
                 .path("code")
                 .asText())
-        .isEqualTo(TodoErrorCode.INVALID_TODO_ESTIMATE.code());
+        .isEqualTo(CommonErrorCode.INVALID_REQUEST.code());
   }
 
   private static Stream<Arguments> errorContracts() {
@@ -112,9 +113,9 @@ class TodoExceptionHandlerTest {
         Arguments.of(TodoErrorCode.TODO_DELETE_FORBIDDEN, "TODO_DELETE_FORBIDDEN", 403),
         Arguments.of(TodoErrorCode.TODO_COMPLETION_FORBIDDEN, "TODO_COMPLETION_FORBIDDEN", 403),
         Arguments.of(TodoErrorCode.TODO_NOT_FOUND, "TODO_NOT_FOUND", 404),
+        Arguments.of(TodoErrorCode.CONCURRENT_REQUEST_CONFLICT, "CONCURRENT_REQUEST_CONFLICT", 409),
         Arguments.of(TodoErrorCode.TODO_UPDATE_CONFLICT, "TODO_UPDATE_CONFLICT", 409),
         Arguments.of(TodoErrorCode.TODO_DELETE_CONFLICT, "TODO_DELETE_CONFLICT", 409),
-        Arguments.of(TodoErrorCode.INVALID_TODO_ESTIMATE, "INVALID_TODO_ESTIMATE", 400),
         Arguments.of(TodoErrorCode.TODO_STATE_CONFLICT, "TODO_STATE_CONFLICT", 409));
   }
 
@@ -132,7 +133,7 @@ class TodoExceptionHandlerTest {
 
     @GetMapping("/test/todo-estimate")
     public void estimate() {
-      throw new BusinessException(TodoErrorCode.INVALID_TODO_ESTIMATE);
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
   }
 }

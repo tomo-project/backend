@@ -2,6 +2,7 @@ package com.tomo.category.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.tomo.category.repository.CategoryRepository;
@@ -42,5 +43,31 @@ class CategoryQueryServiceTest {
     // then
     assertThat(result.categories()).containsExactlyElementsOf(items);
     verify(categoryRepository).findAllItemsByUserIdOrderByIdAsc(USER_ID);
+  }
+
+  @Test
+  @DisplayName("사용자에게 지정한 이름의 카테고리가 존재하면 true를 반환한다")
+  void returnsTrueWhenUserCategoryExists() {
+    // given
+    when(categoryRepository.existsByUserIdAndCategoryName(USER_ID, "전공")).thenReturn(true);
+
+    // when
+    boolean exists = service.existsUserCategory(USER_ID, "전공");
+
+    // then
+    assertThat(exists).isTrue();
+  }
+
+  @Test
+  @DisplayName("사용자 ID 또는 카테고리 이름이 비어 있으면 저장소 조회 없이 false를 반환한다")
+  void returnsFalseWhenUserIdOrCategoryNameIsBlank() {
+    // when
+    boolean nullUser = service.existsUserCategory(null, "전공");
+    boolean blankCategory = service.existsUserCategory(USER_ID, "   ");
+
+    // then
+    assertThat(nullUser).isFalse();
+    assertThat(blankCategory).isFalse();
+    verifyNoInteractions(categoryRepository);
   }
 }

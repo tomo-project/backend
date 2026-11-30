@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.tomo.common.exception.BusinessException;
-import com.tomo.todo.exception.TodoErrorCode;
+import com.tomo.common.exception.CommonErrorCode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import org.junit.jupiter.api.DisplayName;
@@ -49,7 +49,7 @@ class TodoTest {
                     LocalDateTime.of(2026, 11, 13, 12, 0)))
         .isInstanceOf(BusinessException.class)
         .extracting("errorCode")
-        .isEqualTo(TodoErrorCode.INVALID_TODO_ESTIMATE);
+        .isEqualTo(CommonErrorCode.INVALID_REQUEST);
   }
 
   @Test

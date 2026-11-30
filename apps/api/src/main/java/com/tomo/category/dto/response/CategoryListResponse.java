@@ -1,6 +1,5 @@
 package com.tomo.category.dto.response;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
 import com.tomo.category.service.model.CategoryItemResult;
 import com.tomo.category.service.model.CategoryListResult;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -47,12 +46,7 @@ public record CategoryListResponse(
   public record CategoryItemResponse(
       @Schema(description = "카테고리 ID", example = "1", requiredMode = Schema.RequiredMode.REQUIRED)
           Long categoryId,
-      @Schema(
-              name = "category_nm",
-              description = "카테고리",
-              example = "전공",
-              requiredMode = Schema.RequiredMode.REQUIRED)
-          @JsonProperty("category_nm")
+      @Schema(description = "카테고리", example = "전공", requiredMode = Schema.RequiredMode.REQUIRED)
           String categoryName) {
 
     /**

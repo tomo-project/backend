@@ -1,0 +1,55 @@
+package com.tomo.todo.service;
+
+import com.tomo.category.service.CategoryTodoQueryService;
+import com.tomo.common.auth.exception.AuthErrorCode;
+import com.tomo.common.exception.BusinessException;
+import com.tomo.common.exception.CommonErrorCode;
+import com.tomo.todo.service.command.CreateTodoCommand;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 사용자 인증 식별자 확인, 카테고리 존재 검증 및 To-do 업무 서비스를 조정한다. */
+@Service
+public class TodoFacade {
+  private static final Logger LOG = LoggerFactory.getLogger(TodoFacade.class);
+
+  private final TodoCommandService todoCommandService;
+  private final CategoryTodoQueryService categoryTodoQueryService;
+
+  /**
+   * To-do 생성·변경 서비스와 카테고리 조회 인터페이스를 주입받는다.
+   *
+   * @param todoCommandService To-do 생성·변경 서비스
+   * @param categoryTodoQueryService 공부 카테고리 존재 조회 인터페이스
+   */
+  public TodoFacade(
+      TodoCommandService todoCommandService, CategoryTodoQueryService categoryTodoQueryService) {
+    this.todoCommandService = todoCommandService;
+    this.categoryTodoQueryService = categoryTodoQueryService;
+  }
+
+  /**
+   * 인증된 사용자의 To-do를 생성한다.
+   *
+   * @param command To-do 생성 입력 값
+   * @throws BusinessException 인증 정보가 없거나, 입력값·카테고리가 유효하지 않거나, 동시 요청 충돌이 발생한 경우
+   */
+  @Transactional
+  public void createTodo(CreateTodoCommand command) {
+    if (command == null || command.userId() == null || command.userId().isBlank()) {
+      LOG.debug("To-do 생성 거부. 인증 사용자 ID 없음");
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+
+    TodoCommandService.validateCreateCommand(command);
+
+    if (!categoryTodoQueryService.existsUserCategory(command.userId(), command.category())) {
+      LOG.debug("To-do 생성 거부. 사용자 소유 카테고리가 존재하지 않음");
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+
+    todoCommandService.createTodo(command);
+  }
+}

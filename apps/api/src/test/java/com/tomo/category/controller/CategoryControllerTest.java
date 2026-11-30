@@ -69,7 +69,7 @@ class CategoryControllerTest {
             post(PATH)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"전공\"}"));
+                .content("{\"categoryName\":\"전공\"}"));
 
     // then
     result
@@ -110,11 +110,7 @@ class CategoryControllerTest {
   void rejectsInvalidCategoryName() throws Exception {
     // given
     String token = accessToken();
-    CreateCategoryCommand command = new CreateCategoryCommand(USER_ID, "   ");
     when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
-    doThrow(new BusinessException(CategoryErrorCode.INVALID_CATEGORY_NAME))
-        .when(categoryFacade)
-        .createCategory(command);
 
     // when
     ResultActions result =
@@ -122,13 +118,15 @@ class CategoryControllerTest {
             post(PATH)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"   \"}"));
+                .content("{\"categoryName\":\"   \"}"));
 
     // then
     result
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.success").value(false))
         .andExpect(jsonPath("$.error.code").value("INVALID_CATEGORY_NAME"));
+
+    verifyNoInteractions(categoryFacade);
   }
 
   @Test
@@ -137,7 +135,9 @@ class CategoryControllerTest {
     // when
     ResultActions result =
         mockMvc.perform(
-            post(PATH).contentType(MediaType.APPLICATION_JSON).content("{\"category_nm\":\"전공\"}"));
+            post(PATH)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"categoryName\":\"전공\"}"));
 
     // then
     result
@@ -164,7 +164,7 @@ class CategoryControllerTest {
             post(PATH)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"전공\"}"));
+                .content("{\"categoryName\":\"전공\"}"));
 
     // then
     result
@@ -189,7 +189,7 @@ class CategoryControllerTest {
             post(PATH)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"전공\"}"));
+                .content("{\"categoryName\":\"전공\"}"));
 
     // then
     result
@@ -214,7 +214,7 @@ class CategoryControllerTest {
             post(PATH)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"전공\"}"));
+                .content("{\"categoryName\":\"전공\"}"));
 
     // then
     result
@@ -242,9 +242,9 @@ class CategoryControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.success").value(true))
         .andExpect(jsonPath("$.data.category[0].categoryId").value(1))
-        .andExpect(jsonPath("$.data.category[0].category_nm").value("전공"))
+        .andExpect(jsonPath("$.data.category[0].categoryName").value("전공"))
         .andExpect(jsonPath("$.data.category[1].categoryId").value(2))
-        .andExpect(jsonPath("$.data.category[1].category_nm").value("교양"))
+        .andExpect(jsonPath("$.data.category[1].categoryName").value("교양"))
         .andExpect(jsonPath("$.meta.requestId").exists())
         .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
 
@@ -283,7 +283,7 @@ class CategoryControllerTest {
             patch(PATH + "/1")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"교양\"}"));
+                .content("{\"categoryName\":\"교양\"}"));
 
     // then
     result
@@ -335,7 +335,7 @@ class CategoryControllerTest {
             patch(PATH + "/1")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\" 교양 \"}"));
+                .content("{\"categoryName\":\" 교양 \"}"));
 
     // then
     result
@@ -360,7 +360,7 @@ class CategoryControllerTest {
             patch(PATH + "/1")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"교양\"}"));
+                .content("{\"categoryName\":\"교양\"}"));
 
     // then
     result
@@ -385,7 +385,7 @@ class CategoryControllerTest {
             patch(PATH + "/1")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"교양\"}"));
+                .content("{\"categoryName\":\"교양\"}"));
 
     // then
     result
@@ -410,7 +410,7 @@ class CategoryControllerTest {
             patch(PATH + "/1")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"category_nm\":\"교양\"}"));
+                .content("{\"categoryName\":\"교양\"}"));
 
     // then
     result

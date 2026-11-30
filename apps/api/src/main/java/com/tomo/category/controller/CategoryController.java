@@ -12,10 +12,12 @@ import com.tomo.common.response.CommonResponse;
 import com.tomo.common.response.ErrorResponse;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -60,7 +62,7 @@ public class CategoryController implements CategoryApiDocs {
   @PostMapping
   public CommonResponse<Void> createCategory(
       @AuthenticationPrincipal String userId,
-      @RequestBody(required = false) CategoryCreateRequest requestBody,
+      @Valid @RequestBody(required = false) CategoryCreateRequest requestBody,
       HttpServletRequest request) {
     if (requestBody == null) {
       throw new BusinessException(CategoryErrorCode.INVALID_CATEGORY_NAME);
@@ -106,7 +108,7 @@ public class CategoryController implements CategoryApiDocs {
   public CommonResponse<Void> updateCategory(
       @AuthenticationPrincipal String userId,
       @PathVariable("categoryId") Long categoryId,
-      @RequestBody(required = false) CategoryUpdateRequest requestBody,
+      @Valid @RequestBody(required = false) CategoryUpdateRequest requestBody,
       HttpServletRequest request) {
     if (requestBody == null) {
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
@@ -139,6 +141,27 @@ public class CategoryController implements CategoryApiDocs {
     LOG.debug("카테고리 삭제 완료");
 
     return CommonResponse.successWithoutData(request.getRequestId());
+  }
+
+  /**
+   * 카테고리 요청 본문의 Bean Validation 검증 실패 시 요청 메서드에 맞는 오류 응답을 반환한다.
+   *
+   * @param exception 요청 본문 유효성 검증 실패 예외
+   * @param request HTTP 요청
+   * @return 오류 응답
+   */
+  @ExceptionHandler(MethodArgumentNotValidException.class)
+  public ResponseEntity<ErrorResponse> handleCategoryValidationException(
+      MethodArgumentNotValidException exception, HttpServletRequest request) {
+    if ("POST".equalsIgnoreCase(request.getMethod())) {
+      LOG.debug("카테고리 생성 요청 본문 유효성 검증 실패");
+      return ResponseEntity.status(CategoryErrorCode.INVALID_CATEGORY_NAME.httpStatus())
+          .body(
+              ErrorResponse.from(CategoryErrorCode.INVALID_CATEGORY_NAME, request.getRequestId()));
+    }
+    LOG.debug("카테고리 수정 요청 본문 유효성 검증 실패");
+    return ResponseEntity.status(CommonErrorCode.INVALID_REQUEST.httpStatus())
+        .body(ErrorResponse.from(CommonErrorCode.INVALID_REQUEST, request.getRequestId()));
   }
 
   /**

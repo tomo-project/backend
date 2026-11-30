@@ -1,7 +1,7 @@
 package com.tomo.todo.entity;
 
 import com.tomo.common.exception.BusinessException;
-import com.tomo.todo.exception.TodoErrorCode;
+import com.tomo.common.exception.CommonErrorCode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -103,7 +103,7 @@ public class Todo {
       LocalDateTime reminderAt,
       LocalDateTime createdAt) {
     if (estimatedMinutes <= 0) {
-      throw new BusinessException(TodoErrorCode.INVALID_TODO_ESTIMATE);
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
 
     return new Todo(

@@ -10,7 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** 공부 카테고리를 조회한다. */
 @Service
-public class CategoryQueryService {
+public class CategoryQueryService implements CategoryTodoQueryService {
   private final CategoryRepository categoryRepository;
 
   /**
@@ -36,5 +36,14 @@ public class CategoryQueryService {
     List<CategoryItemResult> categories =
         categoryRepository.findAllItemsByUserIdOrderByIdAsc(userId);
     return new CategoryListResult(categories);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public boolean existsUserCategory(String userId, String categoryName) {
+    if (userId == null || userId.isBlank() || categoryName == null || categoryName.isBlank()) {
+      return false;
+    }
+    return categoryRepository.existsByUserIdAndCategoryName(userId, categoryName);
   }
 }

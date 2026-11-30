@@ -1,0 +1,130 @@
+package com.tomo.todo.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.tomo.category.service.CategoryTodoQueryService;
+import com.tomo.common.auth.exception.AuthErrorCode;
+import com.tomo.common.exception.BusinessException;
+import com.tomo.common.exception.CommonErrorCode;
+import com.tomo.todo.entity.TodoPriority;
+import com.tomo.todo.service.command.CreateTodoCommand;
+import java.time.LocalDate;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+@ExtendWith(MockitoExtension.class)
+class TodoFacadeTest {
+  private static final String USER_ID = "user-id";
+  private static final LocalDate DUE_DATE = LocalDate.of(2026, 10, 6);
+
+  @Mock private TodoCommandService todoCommandService;
+  @Mock private CategoryTodoQueryService categoryTodoQueryService;
+
+  private TodoFacade facade;
+
+  @BeforeEach
+  void setUp() {
+    facade = new TodoFacade(todoCommandService, categoryTodoQueryService);
+  }
+
+  @Test
+  @DisplayName("유효한 사용자 ID와 본인 소유 카테고리가 확인되면 To-do 생성 서비스를 호출한다")
+  void createsTodo() {
+    // given
+    CreateTodoCommand command =
+        new CreateTodoCommand(USER_ID, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null);
+    when(categoryTodoQueryService.existsUserCategory(USER_ID, "전공")).thenReturn(true);
+
+    // when
+    facade.createTodo(command);
+
+    // then
+    verify(categoryTodoQueryService).existsUserCategory(USER_ID, "전공");
+    verify(todoCommandService).createTodo(command);
+  }
+
+  @Test
+  @DisplayName("사용자 ID가 null이면 INVALID_ACCESS_TOKEN으로 거부한다")
+  void rejectsNullUserId() {
+    // given
+    CreateTodoCommand command =
+        new CreateTodoCommand(null, "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.createTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(categoryTodoQueryService, todoCommandService);
+  }
+
+  @Test
+  @DisplayName("사용자 ID가 공백이면 INVALID_ACCESS_TOKEN으로 거부한다")
+  void rejectsBlankUserId() {
+    // given
+    CreateTodoCommand command =
+        new CreateTodoCommand("   ", "자료구조 2장 학습", "전공", TodoPriority.HIGH, DUE_DATE, 60, null);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.createTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(categoryTodoQueryService, todoCommandService);
+  }
+
+  @Test
+  @DisplayName("요청 필드가 유효하지 않으면 카테고리 조회 없이 INVALID_REQUEST로 거부한다")
+  void rejectsInvalidCommandBeforeCheckingCategory() {
+    // given
+    CreateTodoCommand command =
+        new CreateTodoCommand(USER_ID, "  ", "전공", TodoPriority.HIGH, DUE_DATE, 60, null);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.createTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(categoryTodoQueryService, todoCommandService);
+  }
+
+  @Test
+  @DisplayName("사용자에게 등록되지 않은 카테고리 이름이면 INVALID_REQUEST로 거부한다")
+  void rejectsUnregisteredUserCategory() {
+    // given
+    CreateTodoCommand command =
+        new CreateTodoCommand(USER_ID, "자료구조 2장 학습", "미등록", TodoPriority.HIGH, DUE_DATE, 60, null);
+    when(categoryTodoQueryService.existsUserCategory(USER_ID, "미등록")).thenReturn(false);
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.createTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(todoCommandService);
+  }
+}
