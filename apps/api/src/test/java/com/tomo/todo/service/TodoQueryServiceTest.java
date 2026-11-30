@@ -54,7 +54,7 @@ class TodoQueryServiceTest {
   void returnsTodoDetail() {
     // given
     Todo todo =
-        Todo.create(
+        new Todo(
             USER_ID,
             "자료구조 2장 학습",
             "전공",
@@ -84,7 +84,7 @@ class TodoQueryServiceTest {
   void returnsTodoDetailWithNullReminder() {
     // given
     Todo todo =
-        Todo.create(
+        new Todo(
             USER_ID,
             "자료구조 2장 학습",
             "전공",
@@ -126,7 +126,7 @@ class TodoQueryServiceTest {
   void returnsTodoListWithDefaultSortAndPagination() {
     // given
     Todo todo =
-        Todo.create(
+        new Todo(
             USER_ID,
             "자료구조 2장 학습",
             "전공",
@@ -246,7 +246,7 @@ class TodoQueryServiceTest {
     LocalDate startDate = LocalDate.of(2026, 10, 1);
     LocalDate endDate = LocalDate.of(2026, 10, 31);
     Todo todo =
-        Todo.create(
+        new Todo(
             USER_ID,
             "공부공부",
             "전공",
