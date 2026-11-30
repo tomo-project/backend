@@ -43,8 +43,8 @@ public interface CalendarApiDocs {
           - Query Parameter로 조회 시작일(`startDate`)과 조회 종료일(`endDate`)을 전달하며, Path, Body 입력값은 없습니다.
 
           ### 조회 기간 및 정렬 규칙
-          - `startDate` (Query): 조회 시작일(`YYYY-MM-DD`)이며, 미전달되거나 날짜 형식이 올바르지 않으면 `400 INVALID_REQUEST`를 반환합니다.
-          - `endDate` (Query): 조회 종료일(`YYYY-MM-DD`)이며, 미전달되거나 날짜 형식이 올바르지 않거나 `startDate`보다 이전 날짜(`startDate > endDate`)이면 `400 INVALID_REQUEST`를 반환합니다.
+          - `startDate` (Query, 필수): 조회 시작일(`YYYY-MM-DD`)이며, 미전달되거나 날짜 형식이 올바르지 않으면 `400 INVALID_REQUEST`를 반환합니다.
+          - `endDate` (Query, 필수): 조회 종료일(`YYYY-MM-DD`)이며, 미전달되거나 날짜 형식이 올바르지 않거나 `startDate`보다 이전 날짜(`startDate > endDate`)이면 `400 INVALID_REQUEST`를 반환합니다.
           - 마감일(`dueDate`)이 `startDate` 이상이고 `endDate` 이하인 삭제되지 않은 To-do를 마감일 오름차순(`dueDate ASC`)으로 조회하며, 동일한 날짜 내에서는 생성일시 최신순(동률 시 우선순위 높은 순)으로 정렬합니다.
 
           ### 성공 응답 및 프론트 연동
@@ -158,7 +158,9 @@ public interface CalendarApiDocs {
   })
   CommonResponse<TodoCalendarResponse> getCalendarTodos(
       @Parameter(hidden = true) String userId,
-      @Parameter(description = "조회 시작일 (ISO 8601)", example = "2026-10-01") LocalDate startDate,
-      @Parameter(description = "조회 종료일 (ISO 8601)", example = "2026-10-31") LocalDate endDate,
+      @Parameter(description = "조회 시작일 (ISO 8601)", example = "2026-10-01", required = true)
+          LocalDate startDate,
+      @Parameter(description = "조회 종료일 (ISO 8601)", example = "2026-10-31", required = true)
+          LocalDate endDate,
       @Parameter(hidden = true) HttpServletRequest request);
 }

@@ -105,18 +105,67 @@ class CalendarControllerTest {
   }
 
   @Test
-  @DisplayName("캘린더 조회 시 startDate·endDate가 누락되거나 역전되면 400 INVALID_REQUEST를 반환한다")
-  void rejectsInvalidCalendarRange() throws Exception {
+  @DisplayName("캘린더 조회 시 startDate가 누락되면 400 INVALID_REQUEST를 반환한다")
+  void rejectsMissingStartDate() throws Exception {
     // given
     String token = accessToken();
-    TodoCalendarQuery invalidQuery = new TodoCalendarQuery(USER_ID, null, null);
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("endDate", "2026-10-31"));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    verifyNoInteractions(todoFacade);
+  }
+
+  @Test
+  @DisplayName("캘린더 조회 시 endDate가 누락되면 400 INVALID_REQUEST를 반환한다")
+  void rejectsMissingEndDate() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("startDate", "2026-10-01"));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    verifyNoInteractions(todoFacade);
+  }
+
+  @Test
+  @DisplayName("캘린더 조회 시 startDate가 endDate보다 늦으면 400 INVALID_REQUEST를 반환한다")
+  void rejectsReversedCalendarRange() throws Exception {
+    // given
+    String token = accessToken();
+    TodoCalendarQuery invalidQuery =
+        new TodoCalendarQuery(USER_ID, LocalDate.of(2026, 10, 31), LocalDate.of(2026, 10, 1));
     when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
     when(todoFacade.getCalendarTodos(invalidQuery))
         .thenThrow(new BusinessException(CommonErrorCode.INVALID_REQUEST));
 
     // when
     ResultActions result =
-        mockMvc.perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+        mockMvc.perform(
+            get(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("startDate", "2026-10-31")
+                .param("endDate", "2026-10-01"));
 
     // then
     result

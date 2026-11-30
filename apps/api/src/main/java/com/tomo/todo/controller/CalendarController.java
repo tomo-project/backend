@@ -47,8 +47,8 @@ public class CalendarController implements CalendarApiDocs {
   @GetMapping
   public CommonResponse<TodoCalendarResponse> getCalendarTodos(
       @AuthenticationPrincipal String userId,
-      @RequestParam(value = "startDate", required = false) LocalDate startDate,
-      @RequestParam(value = "endDate", required = false) LocalDate endDate,
+      @RequestParam(value = "startDate") LocalDate startDate,
+      @RequestParam(value = "endDate") LocalDate endDate,
       HttpServletRequest request) {
     TodoCalendarQuery query = new TodoCalendarQuery(userId, startDate, endDate);
     TodoCalendarResponse response = TodoCalendarResponse.from(todoFacade.getCalendarTodos(query));
