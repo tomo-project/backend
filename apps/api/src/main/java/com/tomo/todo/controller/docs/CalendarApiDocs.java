@@ -48,7 +48,7 @@ public interface CalendarApiDocs {
           - 마감일(`dueDate`)이 `startDate` 이상이고 `endDate` 이하인 삭제되지 않은 To-do를 마감일 오름차순(`dueDate ASC`)으로 조회하며, 동일한 날짜 내에서는 생성일시 최신순(동률 시 우선순위 높은 순)으로 정렬합니다.
 
           ### 성공 응답 및 프론트 연동
-          - HTTP 200 응답의 `data.todo` 배열에 기준 날짜(`date`), 제목(`title`), 완료 여부(`isCompleted`)가 포함된 객체 목록을 반환합니다.
+          - HTTP 200 응답의 `data.todo` 배열에 To-do 식별자(`todoId`), 기준 날짜(`date`), 제목(`title`), 완료 여부(`isCompleted`)가 포함된 객체 목록을 반환합니다.
           - 조회 기간 내 해당하는 To-do가 없는 경우 빈 배열(`"todo": []`)을 반환합니다.
 
           ### 오류 응답
@@ -74,6 +74,7 @@ public interface CalendarApiDocs {
                               "data": {
                                 "todo": [
                                   {
+                                    "todoId": 1,
                                     "date": "2026-10-06",
                                     "title": "공부공부",
                                     "isCompleted": true

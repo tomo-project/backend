@@ -58,7 +58,8 @@ class CalendarControllerTest {
         new TodoCalendarQuery(USER_ID, LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 31));
     when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
     when(todoFacade.getCalendarTodos(expectedQuery))
-        .thenReturn(List.of(new TodoCalendarItemResult(LocalDate.of(2026, 10, 6), "공부공부", true)));
+        .thenReturn(
+            List.of(new TodoCalendarItemResult(1L, LocalDate.of(2026, 10, 6), "공부공부", true)));
 
     // when
     ResultActions result =
@@ -72,6 +73,7 @@ class CalendarControllerTest {
     result
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(1))
         .andExpect(jsonPath("$.data.todo[0].date").value("2026-10-06"))
         .andExpect(jsonPath("$.data.todo[0].title").value("공부공부"))
         .andExpect(jsonPath("$.data.todo[0].isCompleted").value(true))

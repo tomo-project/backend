@@ -371,7 +371,7 @@ class TodoFacadeTest {
     TodoCalendarQuery query =
         new TodoCalendarQuery(USER_ID, LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 31));
     List<TodoCalendarItemResult> expected =
-        List.of(new TodoCalendarItemResult(DUE_DATE, "공부공부", true));
+        List.of(new TodoCalendarItemResult(1L, DUE_DATE, "공부공부", true));
     when(todoQueryService.getCalendarTodos(query)).thenReturn(expected);
 
     // when

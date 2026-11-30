@@ -33,6 +33,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class TodoQueryServiceTest {
@@ -255,6 +256,7 @@ class TodoQueryServiceTest {
             60,
             null,
             LocalDateTime.of(2026, 10, 1, 0, 0, 0));
+    ReflectionTestUtils.setField(todo, "id", TODO_ID);
     when(todoRepository.findCalendarTodos(USER_ID, startDate, endDate)).thenReturn(List.of(todo));
 
     TodoCalendarQuery query = new TodoCalendarQuery(USER_ID, startDate, endDate);
@@ -264,6 +266,7 @@ class TodoQueryServiceTest {
 
     // then
     assertThat(results).hasSize(1);
+    assertThat(results.getFirst().todoId()).isEqualTo(TODO_ID);
     assertThat(results.getFirst().date()).isEqualTo(LocalDate.of(2026, 10, 6));
     assertThat(results.getFirst().title()).isEqualTo("공부공부");
     assertThat(results.getFirst().isCompleted()).isFalse();

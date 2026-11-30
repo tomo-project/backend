@@ -39,12 +39,15 @@ public record TodoCalendarResponse(
   /**
    * 캘린더 단건 To-do 응답 객체.
    *
+   * @param todoId To-do 식별자
    * @param date 기준 날짜
    * @param title To-do 제목
    * @param isCompleted 완료 여부
    */
   @Schema(description = "캘린더 To-do 객체")
   public record TodoCalendarItemResponse(
+      @Schema(description = "To-do ID", example = "1", requiredMode = Schema.RequiredMode.REQUIRED)
+          Long todoId,
       @Schema(
               description = "기준 날짜",
               example = "2026-10-06",
@@ -65,7 +68,8 @@ public record TodoCalendarResponse(
      * @return 단건 응답 객체
      */
     public static TodoCalendarItemResponse from(TodoCalendarItemResult item) {
-      return new TodoCalendarItemResponse(item.date(), item.title(), item.isCompleted());
+      return new TodoCalendarItemResponse(
+          item.todoId(), item.date(), item.title(), item.isCompleted());
     }
   }
 }
