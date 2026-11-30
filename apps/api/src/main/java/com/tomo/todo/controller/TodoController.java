@@ -3,21 +3,28 @@ package com.tomo.todo.controller;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.common.response.CommonResponse;
+import com.tomo.common.response.ErrorResponse;
 import com.tomo.todo.controller.docs.TodoApiDocs;
 import com.tomo.todo.dto.request.TodoCreateRequest;
 import com.tomo.todo.dto.request.TodoUpdateRequest;
+import com.tomo.todo.dto.response.TodoDetailResponse;
+import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.TodoFacade;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /** To-do 기능을 처리한다. */
 @RestController
@@ -63,6 +70,28 @@ public class TodoController implements TodoApiDocs {
   }
 
   /**
+   * 현재 인증된 사용자의 To-do 상세 정보를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 조회할 To-do ID
+   * @param request HTTP 요청
+   * @return To-do 상세 조회 응답
+   * @throws BusinessException todoId가 유효하지 않거나 조회할 수 없는 경우
+   */
+  @Override
+  @GetMapping("/{todoId}")
+  public CommonResponse<TodoDetailResponse> getTodoDetail(
+      @AuthenticationPrincipal String userId,
+      @PathVariable("todoId") Long todoId,
+      HttpServletRequest request) {
+    TodoDetailResponse response = TodoDetailResponse.from(todoFacade.getTodoDetail(userId, todoId));
+
+    LOG.debug("To-do 상세 조회 완료");
+
+    return CommonResponse.success(response, request.getRequestId());
+  }
+
+  /**
    * 현재 인증된 사용자의 To-do를 수정한다.
    *
    * @param userId 인증된 사용자 ID
@@ -88,5 +117,25 @@ public class TodoController implements TodoApiDocs {
     LOG.debug("To-do 수정 완료");
 
     return CommonResponse.successWithoutData(request.getRequestId());
+  }
+
+  /**
+   * To-do 상세 조회 요청에서 todoId 경로 변수 타입 변환 실패 시 INVALID_TODO_ID 오류 응답을 반환한다.
+   *
+   * @param exception 경로 변수 타입 불일치 예외
+   * @param request HTTP 요청
+   * @return 오류 응답
+   */
+  @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+  public ResponseEntity<ErrorResponse> handleTodoIdTypeMismatch(
+      MethodArgumentTypeMismatchException exception, HttpServletRequest request) {
+    if ("GET".equalsIgnoreCase(request.getMethod()) && "todoId".equals(exception.getName())) {
+      LOG.debug("To-do 상세 조회 ID 경로 변수 타입 불일치");
+      return ResponseEntity.status(TodoErrorCode.INVALID_TODO_ID.httpStatus())
+          .body(ErrorResponse.from(TodoErrorCode.INVALID_TODO_ID, request.getRequestId()));
+    }
+    LOG.debug("To-do 요청 경로 변수 타입 불일치");
+    return ResponseEntity.status(CommonErrorCode.INVALID_REQUEST.httpStatus())
+        .body(ErrorResponse.from(CommonErrorCode.INVALID_REQUEST, request.getRequestId()));
   }
 }

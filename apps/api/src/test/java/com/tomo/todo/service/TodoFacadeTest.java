@@ -13,6 +13,7 @@ import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.model.TodoDetailResult;
 import java.time.LocalDate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,13 +29,14 @@ class TodoFacadeTest {
   private static final LocalDate DUE_DATE = LocalDate.of(2026, 10, 6);
 
   @Mock private TodoCommandService todoCommandService;
+  @Mock private TodoQueryService todoQueryService;
   @Mock private CategoryTodoQueryService categoryTodoQueryService;
 
   private TodoFacade facade;
 
   @BeforeEach
   void setUp() {
-    facade = new TodoFacade(todoCommandService, categoryTodoQueryService);
+    facade = new TodoFacade(todoCommandService, todoQueryService, categoryTodoQueryService);
   }
 
   @Test
@@ -199,5 +201,36 @@ class TodoFacadeTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
     verifyNoInteractions(categoryTodoQueryService, todoCommandService);
+  }
+
+  @Test
+  @DisplayName("유효한 사용자 ID로 To-do 상세 조회를 요청하면 조회 서비스 결과를 반환한다")
+  void getsTodoDetail() {
+    // given
+    TodoDetailResult expected =
+        new TodoDetailResult("자료구조 2장 학습", "전공", TodoPriority.HIGH, 60, DUE_DATE, null, false);
+    when(todoQueryService.getTodoDetail(USER_ID, TODO_ID)).thenReturn(expected);
+
+    // when
+    TodoDetailResult result = facade.getTodoDetail(USER_ID, TODO_ID);
+
+    // then
+    assertThat(result).isEqualTo(expected);
+    verify(todoQueryService).getTodoDetail(USER_ID, TODO_ID);
+  }
+
+  @Test
+  @DisplayName("To-do 상세 조회 시 사용자 ID가 없으면 INVALID_ACCESS_TOKEN으로 거부한다")
+  void rejectsGetTodoDetailWithoutUserId() {
+    // when
+    Throwable thrown = catchThrowable(() -> facade.getTodoDetail(" ", TODO_ID));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(todoQueryService);
   }
 }

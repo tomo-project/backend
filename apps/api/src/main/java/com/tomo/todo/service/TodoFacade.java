@@ -6,6 +6,7 @@ import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.model.TodoDetailResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -17,17 +18,22 @@ public class TodoFacade {
   private static final Logger LOG = LoggerFactory.getLogger(TodoFacade.class);
 
   private final TodoCommandService todoCommandService;
+  private final TodoQueryService todoQueryService;
   private final CategoryTodoQueryService categoryTodoQueryService;
 
   /**
-   * To-do 생성·변경 서비스와 카테고리 조회 인터페이스를 주입받는다.
+   * To-do 생성·변경·조회 서비스와 카테고리 조회 인터페이스를 주입받는다.
    *
    * @param todoCommandService To-do 생성·변경 서비스
+   * @param todoQueryService To-do 조회 서비스
    * @param categoryTodoQueryService 공부 카테고리 존재 조회 인터페이스
    */
   public TodoFacade(
-      TodoCommandService todoCommandService, CategoryTodoQueryService categoryTodoQueryService) {
+      TodoCommandService todoCommandService,
+      TodoQueryService todoQueryService,
+      CategoryTodoQueryService categoryTodoQueryService) {
     this.todoCommandService = todoCommandService;
+    this.todoQueryService = todoQueryService;
     this.categoryTodoQueryService = categoryTodoQueryService;
   }
 
@@ -77,5 +83,23 @@ public class TodoFacade {
     }
 
     todoCommandService.updateTodo(command);
+  }
+
+  /**
+   * 인증된 사용자의 To-do 상세 정보를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 조회할 To-do ID
+   * @return To-do 상세 조회 결과
+   * @throws BusinessException 인증 정보가 없거나, todoId가 유효하지 않거나, 대상이 존재하지 않거나, 조회 권한이 없는 경우
+   */
+  @Transactional(readOnly = true)
+  public TodoDetailResult getTodoDetail(String userId, Long todoId) {
+    if (userId == null || userId.isBlank()) {
+      LOG.debug("To-do 상세 조회 거부. 인증 사용자 ID 없음");
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+
+    return todoQueryService.getTodoDetail(userId, todoId);
   }
 }

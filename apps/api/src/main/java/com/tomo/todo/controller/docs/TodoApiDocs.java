@@ -5,6 +5,7 @@ import com.tomo.common.response.CommonResponse;
 import com.tomo.common.response.ErrorResponse;
 import com.tomo.todo.dto.request.TodoCreateRequest;
 import com.tomo.todo.dto.request.TodoUpdateRequest;
+import com.tomo.todo.dto.response.TodoDetailResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -206,6 +207,194 @@ public interface TodoApiDocs {
   CommonResponse<Void> createTodo(
       @Parameter(hidden = true) String userId,
       @Valid TodoCreateRequest requestBody,
+      @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 인증된 사용자의 To-do 상세 정보를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 조회할 To-do ID
+   * @param request HTTP 요청
+   * @return To-do 상세 조회 응답
+   */
+  @Operation(
+      summary = "To-do 상세 조회",
+      description =
+          """
+          Access Token으로 인증된 사용자가 본인 소유의 삭제되지 않은 To-do 상세 정보를 조회합니다.
+
+          ### 요청 방법
+          - `GET /api/v1/todos/{todoId}`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - 사용자 ID는 인증된 Access Token에서 확인합니다.
+          - Path Parameter로 조회할 `todoId`를 전달하며, Query, Body 입력값은 없습니다.
+
+          ### 경로 변수 및 권한 검증 규칙
+          - `todoId` (Path): 조회할 To-do ID로 `1` 이상의 양의 정수여야 하며, 정수가 아니거나 `0` 이하인 경우 `400 INVALID_TODO_ID`를 반환합니다.
+          - 삭제되지 않은 대상 To-do가 존재하지 않으면 `404 TODO_NOT_FOUND`를 반환합니다.
+          - 다른 사용자가 등록한 To-do는 조회할 수 없으며 `403 TODO_VIEW_FORBIDDEN`을 반환합니다.
+
+          ### 성공 응답 및 프론트 연동
+          - HTTP 200 응답의 `data`에 `title`, `category`, `priority`, `estimatedMinutes`, `dueDate`, `reminderAt`, `completed` 필드가 반환됩니다.
+          - `completed`는 완료 시각(`completed_at`) 존재 여부에 따라 완료 시 `true`, 미완료 시 `false`로 반환됩니다.
+          - `reminderAt`은 ISO 8601 `date-time` 형식으로 반환되며 알림이 설정되지 않은 경우 `null`입니다.
+
+          ### 오류 응답
+          - `400 INVALID_TODO_ID`: `todoId`가 양의 정수가 아니거나 유효한 ID 형식이 아닌 경우
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `403 TODO_VIEW_FORBIDDEN`: 다른 사용자가 등록한 To-do를 조회하려 한 경우
+          - `404 TODO_NOT_FOUND`: 요청한 To-do가 존재하지 않거나 이미 삭제된 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "To-do 상세 조회 성공",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": true,
+                              "data": {
+                                "title": "자료구조 2장 학습",
+                                "category": "전공",
+                                "priority": "HIGH",
+                                "estimatedMinutes": 60,
+                                "dueDate": "2026-10-06",
+                                "reminderAt": "2026-10-06T18:00:00+09:00",
+                                "completed": false
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "400",
+        description = "유효하지 않은 To-do ID",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_TODO_ID",
+                                "message": "todoId가 올바르지 않거나 유효한 ID 형식이 아닙니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token 인증 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "To-do 조회 권한 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_VIEW_FORBIDDEN",
+                                "message": "다른 사용자가 등록한 To-do를 조회할 권한이 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "404",
+        description = "요청한 To-do가 존재하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "TODO_NOT_FOUND",
+                                "message": "요청한 To-do가 존재하지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<TodoDetailResponse> getTodoDetail(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "To-do ID", example = "1", required = true) Long todoId,
       @Parameter(hidden = true) HttpServletRequest request);
 
   /**

@@ -4,6 +4,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -17,6 +18,7 @@ import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.TodoFacade;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.user.service.LoginSessionService;
 import io.jsonwebtoken.Jwts;
 import java.time.Clock;
@@ -259,6 +261,120 @@ class TodoControllerTest {
     result
         .andExpect(status().isForbidden())
         .andExpect(jsonPath("$.error.code").value("TODO_CREATE_FORBIDDEN"));
+  }
+
+  @Test
+  @DisplayName("유효한 JWT와 todoId로 상세 조회 요청하면 200과 To-do 상세 데이터를 반환한다")
+  void getsTodoDetail() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    when(todoFacade.getTodoDetail(USER_ID, 1L))
+        .thenReturn(
+            new TodoDetailResult(
+                "자료구조 2장 학습",
+                "전공",
+                TodoPriority.HIGH,
+                60,
+                LocalDate.of(2026, 10, 6),
+                OffsetDateTime.of(2026, 10, 6, 9, 0, 0, 0, ZoneOffset.UTC),
+                false));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(get(PATH + "/1").header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.title").value("자료구조 2장 학습"))
+        .andExpect(jsonPath("$.data.category").value("전공"))
+        .andExpect(jsonPath("$.data.priority").value("HIGH"))
+        .andExpect(jsonPath("$.data.estimatedMinutes").value(60))
+        .andExpect(jsonPath("$.data.dueDate").value("2026-10-06"))
+        .andExpect(jsonPath("$.data.reminderAt").value("2026-10-06T09:00:00Z"))
+        .andExpect(jsonPath("$.data.completed").value(false))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    verify(todoFacade).getTodoDetail(USER_ID, 1L);
+  }
+
+  @Test
+  @DisplayName("To-do 상세 조회 시 todoId가 숫자가 아니면 400 INVALID_TODO_ID를 반환한다")
+  void rejectsNonNumericTodoIdWhenGettingDetail() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(get(PATH + "/abc").header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_TODO_ID"));
+
+    verifyNoInteractions(todoFacade);
+  }
+
+  @Test
+  @DisplayName("To-do 상세 조회 시 todoId가 0 이하이면 400 INVALID_TODO_ID를 반환한다")
+  void rejectsNonPositiveTodoIdWhenGettingDetail() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    when(todoFacade.getTodoDetail(USER_ID, 0L))
+        .thenThrow(new BusinessException(TodoErrorCode.INVALID_TODO_ID));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(get(PATH + "/0").header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_TODO_ID"));
+  }
+
+  @Test
+  @DisplayName("다른 사용자의 To-do를 상세 조회하면 403 TODO_VIEW_FORBIDDEN을 반환한다")
+  void returnsTodoViewForbiddenWhenGettingDetail() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    when(todoFacade.getTodoDetail(USER_ID, 1L))
+        .thenThrow(new BusinessException(TodoErrorCode.TODO_VIEW_FORBIDDEN));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(get(PATH + "/1").header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.error.code").value("TODO_VIEW_FORBIDDEN"));
+  }
+
+  @Test
+  @DisplayName("존재하지 않는 To-do를 상세 조회하면 404 TODO_NOT_FOUND를 반환한다")
+  void returnsTodoNotFoundWhenGettingDetail() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    when(todoFacade.getTodoDetail(USER_ID, 1L))
+        .thenThrow(new BusinessException(TodoErrorCode.TODO_NOT_FOUND));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(get(PATH + "/1").header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"));
   }
 
   @Test
