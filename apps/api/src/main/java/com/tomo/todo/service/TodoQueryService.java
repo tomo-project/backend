@@ -4,10 +4,12 @@ import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.repository.TodoRepository;
+import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.todo.service.model.TodoListItemResult;
 import com.tomo.todo.service.model.TodoListResult;
 import com.tomo.todo.service.model.TodoListStatus;
+import com.tomo.todo.service.query.TodoCalendarQuery;
 import com.tomo.todo.service.query.TodoListQuery;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -101,6 +103,24 @@ public class TodoQueryService {
   }
 
   /**
+   * 인증된 사용자의 삭제되지 않은 To-do를 조회 기간에 따라 캘린더 형식으로 조회한다.
+   *
+   * @param query 캘린더 조회 조건
+   * @return 기간 내 캘린더 To-do 목록
+   * @throws BusinessException 조회 시작일·종료일이 누락되었거나 시작일이 종료일보다 늦은 경우
+   */
+  @Transactional(readOnly = true)
+  public List<TodoCalendarItemResult> getCalendarTodos(TodoCalendarQuery query) {
+    validateCalendarQuery(query);
+
+    return todoRepository
+        .findCalendarTodos(query.userId(), query.startDate(), query.endDate())
+        .stream()
+        .map(TodoCalendarItemResult::from)
+        .toList();
+  }
+
+  /**
    * To-do 목록 조회 조건이 유효한지 검증한다.
    *
    * @param query 검증할 목록 조회 조건
@@ -113,6 +133,24 @@ public class TodoQueryService {
         || (query.page() != null && query.page() < 0)
         || (query.size() != null && query.size() <= 0)) {
       LOG.debug("To-do 목록 조회 조건 유효성 검증 실패");
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  /**
+   * 캘린더 조회 조건이 유효한지 검증한다.
+   *
+   * @param query 검증할 캘린더 조회 조건
+   * @throws BusinessException 시작일·종료일이 누락되었거나 시작일이 종료일보다 늦은 경우
+   */
+  public static void validateCalendarQuery(TodoCalendarQuery query) {
+    if (query == null
+        || query.userId() == null
+        || query.userId().isBlank()
+        || query.startDate() == null
+        || query.endDate() == null
+        || query.startDate().isAfter(query.endDate())) {
+      LOG.debug("캘린더 조회 조건 유효성 검증 실패");
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
   }

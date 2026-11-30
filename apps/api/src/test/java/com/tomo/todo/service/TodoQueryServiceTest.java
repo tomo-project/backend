@@ -12,11 +12,13 @@ import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.repository.TodoRepository;
+import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.todo.service.model.TodoListResult;
 import com.tomo.todo.service.model.TodoListSort;
 import com.tomo.todo.service.model.TodoListStatus;
 import com.tomo.todo.service.model.TodoReminderFilter;
+import com.tomo.todo.service.query.TodoCalendarQuery;
 import com.tomo.todo.service.query.TodoListQuery;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -230,6 +232,74 @@ class TodoQueryServiceTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
     assertThat(zeroSizeThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(todoRepository);
+  }
+
+  @Test
+  @DisplayName("유효한 startDate와 endDate로 캘린더 조회하면 기간 내 To-do 목록을 반환한다")
+  void returnsCalendarTodos() {
+    // given
+    LocalDate startDate = LocalDate.of(2026, 10, 1);
+    LocalDate endDate = LocalDate.of(2026, 10, 31);
+    Todo todo =
+        Todo.create(
+            USER_ID,
+            "공부공부",
+            "전공",
+            TodoPriority.HIGH,
+            LocalDate.of(2026, 10, 6),
+            60,
+            null,
+            LocalDateTime.of(2026, 10, 1, 0, 0, 0));
+    when(todoRepository.findCalendarTodos(USER_ID, startDate, endDate)).thenReturn(List.of(todo));
+
+    TodoCalendarQuery query = new TodoCalendarQuery(USER_ID, startDate, endDate);
+
+    // when
+    List<TodoCalendarItemResult> results = service.getCalendarTodos(query);
+
+    // then
+    assertThat(results).hasSize(1);
+    assertThat(results.getFirst().date()).isEqualTo(LocalDate.of(2026, 10, 6));
+    assertThat(results.getFirst().title()).isEqualTo("공부공부");
+    assertThat(results.getFirst().isCompleted()).isFalse();
+    verify(todoRepository).findCalendarTodos(USER_ID, startDate, endDate);
+  }
+
+  @Test
+  @DisplayName("캘린더 조회 시 startDate·endDate가 누락되거나 startDate가 endDate보다 늦으면 INVALID_REQUEST를 던진다")
+  void rejectsInvalidCalendarQuery() {
+    // given
+    TodoCalendarQuery missingStartQuery =
+        new TodoCalendarQuery(USER_ID, null, LocalDate.of(2026, 10, 31));
+    TodoCalendarQuery missingEndQuery =
+        new TodoCalendarQuery(USER_ID, LocalDate.of(2026, 10, 1), null);
+    TodoCalendarQuery reversedRangeQuery =
+        new TodoCalendarQuery(USER_ID, LocalDate.of(2026, 10, 31), LocalDate.of(2026, 10, 1));
+
+    // when
+    Throwable missingStartThrown =
+        catchThrowable(() -> service.getCalendarTodos(missingStartQuery));
+    Throwable missingEndThrown = catchThrowable(() -> service.getCalendarTodos(missingEndQuery));
+    Throwable reversedRangeThrown =
+        catchThrowable(() -> service.getCalendarTodos(reversedRangeQuery));
+
+    // then
+    assertThat(missingStartThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(missingEndThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(reversedRangeThrown)
         .isInstanceOfSatisfying(
             BusinessException.class,
             exception ->

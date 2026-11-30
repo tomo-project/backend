@@ -4,6 +4,7 @@ import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -178,4 +179,26 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
       @Param("afterDueDate") LocalDate afterDueDate,
       @Param("reminderMode") String reminderMode,
       Pageable pageable);
+
+  /**
+   * 사용자 소유의 삭제되지 않은 To-do 목록을 조회 기간(startDate~endDate)에 따라 마감일 오름차순으로 조회한다.
+   *
+   * @param userId 소유자 식별자
+   * @param startDate 조회 시작일(포함)
+   * @param endDate 조회 종료일(포함)
+   * @return 기간 내 To-do 목록
+   */
+  @Query(
+      "select t from Todo t where t.userId = :userId and t.deletedAt is null "
+          + "and t.dueDate >= :startDate and t.dueDate <= :endDate "
+          + "order by t.dueDate asc, t.createdAt desc, "
+          + "case t.priority "
+          + "when com.tomo.todo.entity.TodoPriority.HIGH then 1 "
+          + "when com.tomo.todo.entity.TodoPriority.MEDIUM then 2 "
+          + "else 3 end asc, "
+          + "t.id desc")
+  List<Todo> findCalendarTodos(
+      @Param("userId") String userId,
+      @Param("startDate") LocalDate startDate,
+      @Param("endDate") LocalDate endDate);
 }

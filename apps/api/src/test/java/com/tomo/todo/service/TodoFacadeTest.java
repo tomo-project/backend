@@ -13,8 +13,10 @@ import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import com.tomo.todo.service.command.UpdateTodoCommand;
+import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.todo.service.model.TodoListResult;
+import com.tomo.todo.service.query.TodoCalendarQuery;
 import com.tomo.todo.service.query.TodoListQuery;
 import java.time.LocalDate;
 import java.util.List;
@@ -261,6 +263,43 @@ class TodoFacadeTest {
 
     // when
     Throwable thrown = catchThrowable(() -> facade.getTodoList(query));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(todoQueryService);
+  }
+
+  @Test
+  @DisplayName("유효한 사용자 ID로 캘린더 조회를 요청하면 조회 서비스 결과를 반환한다")
+  void getsCalendarTodos() {
+    // given
+    TodoCalendarQuery query =
+        new TodoCalendarQuery(USER_ID, LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 31));
+    List<TodoCalendarItemResult> expected =
+        List.of(new TodoCalendarItemResult(DUE_DATE, "공부공부", true));
+    when(todoQueryService.getCalendarTodos(query)).thenReturn(expected);
+
+    // when
+    List<TodoCalendarItemResult> result = facade.getCalendarTodos(query);
+
+    // then
+    assertThat(result).isEqualTo(expected);
+    verify(todoQueryService).getCalendarTodos(query);
+  }
+
+  @Test
+  @DisplayName("캘린더 조회 시 사용자 ID가 없으면 INVALID_ACCESS_TOKEN으로 거부한다")
+  void rejectsGetCalendarTodosWithoutUserId() {
+    // given
+    TodoCalendarQuery query =
+        new TodoCalendarQuery(" ", LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 31));
+
+    // when
+    Throwable thrown = catchThrowable(() -> facade.getCalendarTodos(query));
 
     // then
     assertThat(thrown)
