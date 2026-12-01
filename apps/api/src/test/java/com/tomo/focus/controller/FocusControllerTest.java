@@ -10,11 +10,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.tomo.common.auth.config.SecurityConfig;
 import com.tomo.common.auth.token.AccessTokenProvider;
+import com.tomo.focus.entity.FocusSessionAction;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.service.FocusFacade;
+import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import com.tomo.user.service.LoginSessionService;
 import io.jsonwebtoken.Jwts;
@@ -198,6 +201,66 @@ class FocusControllerTest {
 
     // then
     result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    verifyNoInteractions(focusFacade);
+  }
+
+  @Test
+  @DisplayName("인증된 사용자가 상태 변경을 요청하면 서버 기준 회차와 타이머를 반환한다")
+  void updatesFocusSessionStatus() throws Exception {
+    String token = accessToken();
+    String sessionId = "session_01J9ABCDEF";
+    ChangeFocusSessionStatusCommand command =
+        new ChangeFocusSessionStatusCommand(USER_ID, sessionId, FocusSessionAction.PAUSE);
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(focusFacade.changeStatus(command))
+        .thenReturn(
+            new FocusSessionStatusChangeResult(
+                sessionId,
+                FocusSessionStatus.FOCUSING,
+                FocusSessionStatus.PAUSED,
+                FocusSessionAction.PAUSE,
+                OffsetDateTime.parse("2026-11-30T00:00:10Z"),
+                OffsetDateTime.parse("2026-11-30T00:00:10Z"),
+                2,
+                3,
+                2,
+                900,
+                null));
+
+    mockMvc
+        .perform(
+            patch(PATH + "/" + sessionId + "/status")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"action\":\"PAUSE\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.sessionId").value(sessionId))
+        .andExpect(jsonPath("$.data.previousStatus").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.status").value("PAUSED"))
+        .andExpect(jsonPath("$.data.action").value("PAUSE"))
+        .andExpect(jsonPath("$.data.currentCycle").value(2))
+        .andExpect(jsonPath("$.data.remainingCycles").value(2))
+        .andExpect(jsonPath("$.data.phaseRemainingSeconds").value(900))
+        .andExpect(jsonPath("$.data.phaseEndsAt").doesNotExist())
+        .andExpect(jsonPath("$.meta.requestId").exists());
+    verify(focusFacade).changeStatus(command);
+  }
+
+  @Test
+  @DisplayName("알 수 없는 상태 변경 동작은 400 INVALID_REQUEST로 거부한다")
+  void rejectsUnknownStatusAction() throws Exception {
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+
+    mockMvc
+        .perform(
+            patch(PATH + "/session_01J9ABCDEF/status")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"action\":\"INVALID\"}"))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
     verifyNoInteractions(focusFacade);

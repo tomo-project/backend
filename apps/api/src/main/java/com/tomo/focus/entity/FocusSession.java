@@ -19,6 +19,12 @@ public class FocusSession {
   @Column(name = "users_id", nullable = false, length = 36, updatable = false)
   private String userId;
 
+  @Column(name = "last_seen_at", nullable = false)
+  private LocalDateTime lastSeenAt;
+
+  @Column(name = "event_version", nullable = false)
+  private long eventVersion;
+
   @Column(name = "todo_id")
   private Long todoId;
 
@@ -70,6 +76,8 @@ public class FocusSession {
     this.breakSeconds = breakSeconds;
     this.startedAt = startedAt;
     this.updatedAt = startedAt;
+    this.lastSeenAt = startedAt;
+    this.eventVersion = 0;
     this.status = FocusSessionStatus.FOCUSING;
   }
 
@@ -103,5 +111,17 @@ public class FocusSession {
 
   public LocalDateTime getStartedAt() {
     return startedAt;
+  }
+
+  public LocalDateTime getUpdatedAt() {
+    return updatedAt;
+  }
+
+  public LocalDateTime getLastSeenAt() {
+    return lastSeenAt;
+  }
+
+  public long getEventVersion() {
+    return eventVersion;
   }
 }

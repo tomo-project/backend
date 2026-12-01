@@ -28,6 +28,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,7 @@ class FocusCommandServiceTest {
   @Mock private FocusSessionRepository focusSessionRepository;
   @Mock private FocusRoundRepository focusRoundRepository;
   @Mock private FocusIntervalRepository focusIntervalRepository;
+  @Mock private FocusSessionOutboxPublisher outboxPublisher;
 
   private FocusCommandService focusCommandService;
 
@@ -57,7 +59,11 @@ class FocusCommandServiceTest {
     Clock clock = Clock.fixed(Instant.parse("2026-10-06T01:00:00Z"), ZoneOffset.UTC);
     focusCommandService =
         new FocusCommandService(
-            focusSessionRepository, focusRoundRepository, focusIntervalRepository, clock);
+            focusSessionRepository,
+            focusRoundRepository,
+            focusIntervalRepository,
+            outboxPublisher,
+            clock);
   }
 
   @Test
@@ -65,12 +71,23 @@ class FocusCommandServiceTest {
   void startsSessionAndConvertsMinutesToSeconds() {
     // given
     StartFocusSessionCommand command = new StartFocusSessionCommand(USER_ID, 25, 5, 4, null);
+    AtomicReference<FocusSession> savedSessionReference = new AtomicReference<>();
     when(focusSessionRepository.existsByUserIdAndStatusIn(USER_ID, activeStatuses))
         .thenReturn(false);
     when(focusSessionRepository.saveAndFlush(any(FocusSession.class)))
-        .thenAnswer(invocation -> invocation.getArgument(0));
+        .thenAnswer(
+            invocation -> {
+              FocusSession savedSession = invocation.<FocusSession>getArgument(0);
+              savedSessionReference.set(savedSession);
+              return savedSession;
+            });
+    when(focusSessionRepository.recordSuccessfulContact(
+            any(String.class), any(LocalDateTime.class)))
+        .thenReturn(1);
+    when(focusSessionRepository.findById(any(String.class)))
+        .thenAnswer(invocation -> Optional.of(savedSessionReference.get()));
     when(focusRoundRepository.saveAndFlush(any(FocusRound.class)))
-        .thenAnswer(invocation -> invocation.getArgument(0));
+        .thenAnswer(invocation -> invocation.<FocusRound>getArgument(0));
 
     // when
     FocusSessionResult result = focusCommandService.startSession(command);

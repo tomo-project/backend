@@ -17,6 +17,7 @@ import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -41,6 +42,7 @@ public class FocusCommandService {
   private final FocusSessionRepository focusSessionRepository;
   private final FocusRoundRepository focusRoundRepository;
   private final FocusIntervalRepository focusIntervalRepository;
+  private final FocusSessionOutboxPublisher outboxPublisher;
   private final Clock clock;
 
   /**
@@ -49,16 +51,19 @@ public class FocusCommandService {
    * @param focusSessionRepository 집중 세션 저장소
    * @param focusRoundRepository 집중 세션 회차 저장소
    * @param focusIntervalRepository 집중 세션 시간 구간 저장소
+   * @param outboxPublisher Redis 동기화 Outbox 기록기
    * @param clock UTC 기준 시계
    */
   public FocusCommandService(
       FocusSessionRepository focusSessionRepository,
       FocusRoundRepository focusRoundRepository,
       FocusIntervalRepository focusIntervalRepository,
+      FocusSessionOutboxPublisher outboxPublisher,
       Clock clock) {
     this.focusSessionRepository = focusSessionRepository;
     this.focusRoundRepository = focusRoundRepository;
     this.focusIntervalRepository = focusIntervalRepository;
+    this.outboxPublisher = outboxPublisher;
     this.clock = clock;
   }
 
@@ -68,6 +73,7 @@ public class FocusCommandService {
    * @param command 집중 세션 시작 입력 값
    * @return 생성된 집중 세션의 문자열 기본 키
    * @throws BusinessException 요청 값이 유효하지 않거나 활성 집중 세션이 이미 있는 경우
+   * @throws IllegalStateException 생성 후 세션을 다시 조회하거나 접속 정보를 기록하지 못한 경우
    */
   @Transactional
   public FocusSessionResult startSession(StartFocusSessionCommand command) {
@@ -78,7 +84,7 @@ public class FocusCommandService {
     }
 
     String sessionId = "session_" + UUID.randomUUID().toString().replace("-", "");
-    LocalDateTime now = LocalDateTime.now(clock);
+    LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MILLIS);
     FocusSession session =
         new FocusSession(
             sessionId,
@@ -89,12 +95,21 @@ public class FocusCommandService {
             Math.multiplyExact(command.breakMinutes(), 60),
             now);
     FocusSession saved = focusSessionRepository.saveAndFlush(session);
+    int contactUpdated = focusSessionRepository.recordSuccessfulContact(saved.getId(), now);
+    if (contactUpdated != 1) {
+      throw new IllegalStateException("집중 세션 접속 정보를 기록하지 못했습니다.");
+    }
+    saved =
+        focusSessionRepository
+            .findById(saved.getId())
+            .orElseThrow(() -> new IllegalStateException("생성한 집중 세션을 찾을 수 없습니다."));
     FocusRound firstRound =
         focusRoundRepository.saveAndFlush(
             new FocusRound(
                 saved.getId(), 1, saved.getFocusSeconds(), saved.getBreakSeconds(), now));
     focusIntervalRepository.saveAndFlush(
         new FocusInterval(firstRound.getId(), FocusIntervalKind.FOCUS, now));
+    outboxPublisher.publish(saved, now);
     return new FocusSessionResult(saved.getId());
   }
 

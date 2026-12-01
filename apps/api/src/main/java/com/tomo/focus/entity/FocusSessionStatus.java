@@ -13,5 +13,14 @@ public enum FocusSessionStatus {
   /** 집중 세션이 정상적으로 완료된 상태. */
   COMPLETED,
   /** 집중 세션이 사용자에 의해 중단된 상태. */
-  STOPPED
+  STOPPED;
+
+  /**
+   * 종료 상태 여부를 반환한다.
+   *
+   * @return 완료 또는 사용자 중단 상태이면 true
+   */
+  public boolean isTerminal() {
+    return this == COMPLETED || this == STOPPED;
+  }
 }

@@ -4,8 +4,10 @@ import com.tomo.common.openapi.OpenApiConfig;
 import com.tomo.common.response.CommonResponse;
 import com.tomo.common.response.ErrorResponse;
 import com.tomo.focus.dto.request.FocusSessionStartRequest;
+import com.tomo.focus.dto.request.FocusSessionStatusUpdateRequest;
 import com.tomo.focus.dto.request.FocusSessionTodoLinkRequest;
 import com.tomo.focus.dto.response.FocusSessionStartResponse;
+import com.tomo.focus.dto.response.FocusSessionStatusUpdateResponse;
 import com.tomo.focus.dto.response.FocusSessionTodoLinkResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -538,5 +540,260 @@ public interface FocusApiDocs {
       @Parameter(description = "집중 세션 ID", example = "session_01J9ABCDEF", required = true)
           String sessionId,
       @Valid FocusSessionTodoLinkRequest requestBody,
+      @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 집중 세션 상태를 요청된 동작으로 변경한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @param requestBody 변경 동작
+   * @param request HTTP 요청
+   * @return 변경된 상태와 서버 기준 타이머 정보
+   */
+  @Operation(
+      summary = "집중 세션 상태 변경",
+      description =
+          """
+          Access Token으로 인증된 사용자의 집중 세션 상태를 `action`에 따라 변경합니다.
+
+          ### 요청 방법
+          - `PATCH /api/v1/focus-sessions/{sessionId}/status`
+          - Bearer 인증이 설정된 `Authorization` 헤더와 `Content-Type: application/json`이 필요합니다.
+          - 사용자 ID는 인증된 Access Token에서 확인합니다.
+          - Query Parameter는 없습니다.
+
+          ### Path Parameter
+          - `sessionId`: 상태를 변경할 집중 세션의 문자열 ID입니다.
+
+          ### 요청 필드 및 상태 전이
+          - `action`은 필수이며 `PAUSE`, `RESUME`, `STOP`, `COMPLETE` 중 하나입니다.
+          - `PAUSE`는 `FOCUSING`에서만, `RESUME`은 `PAUSED`에서만 허용합니다.
+          - `STOP`은 `FOCUSING`, `PAUSED`, `RESTING`에서 허용하며 사용자가 정상 완료 전에 세션을 종료합니다.
+          - `COMPLETE`는 `AWAITING_EXTENSION`에서만 허용하며 세션을 정상 완료합니다.
+          - 허용되지 않은 상태 전이 또는 이미 종료된 세션에 대한 요청은 `409 INVALID_FOCUS_SESSION_STATE`를 반환합니다.
+
+          ### 처리 기준
+          - MySQL 원본 상태와 복구 기한을 사용자 행 → 세션 행 잠금 순서로 검증합니다.
+          - 경과한 집중·휴식 단계는 예정 경계 시각 기준으로 먼저 반영합니다.
+          - 상태·회차·시간 구간 변경, 정상 요청의 `last_seen_at`, `event_version` 및 Transactional Outbox를 MySQL 트랜잭션으로 저장합니다. 종료 요청은 Redis 삭제 이벤트를 기록하며, 실패한 요청은 접속 시각을 갱신하지 않습니다.
+          - Redis 동기화는 Outbox 작업으로 비동기 재시도합니다. MySQL 및 Outbox 커밋 성공 후에는 Redis 장애와 관계없이 요청을 성공 처리합니다.
+          - 마지막 정상 접속 시각부터 300초 이상 경과한 세션은 해당 시각까지 정산·종료한 뒤 `409 INVALID_FOCUS_SESSION_STATE`를 반환합니다.
+
+          ### 성공 응답
+          - HTTP 200 응답은 공통 `success`, `data`, `meta` 형식입니다.
+          - `data`에는 `sessionId`, `previousStatus`, `status`, `action`, `changedAt`, `serverTime`, `currentCycle`, `totalCycles`, `remainingCycles`, `phaseRemainingSeconds`, `phaseEndsAt`을 반환합니다.
+          - `currentCycle`은 1부터 시작합니다. `remainingCycles`는 현재 회차를 포함한 미완료 회차 수이며, `STOP`은 종료 직전 기준, `COMPLETE`는 0입니다.
+          - `PAUSE`는 잔여 초를 고정하고 `phaseEndsAt`을 `null`로 반환합니다. `RESUME`은 서버 시각 기준으로 종료 시각을 다시 계산합니다. `STOP`과 `COMPLETE`는 `phaseRemainingSeconds` 및 `phaseEndsAt`을 `null`로 반환합니다.
+          - 시각은 ISO 8601 형식으로 반환하고 서버 저장 기준은 UTC입니다.
+
+          ### 오류 응답
+          - `400 INVALID_REQUEST`: 요청 본문이 없거나 `action` 누락·null·허용되지 않은 값
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `403 FOCUS_SESSION_STATUS_UPDATE_FORBIDDEN`: 본인 소유가 아닌 집중 세션의 상태 변경을 요청한 경우
+          - `404 FOCUS_SESSION_NOT_FOUND`: 요청한 집중 세션이 존재하지 않는 경우
+          - `409 INVALID_FOCUS_SESSION_STATE`: 현재 상태에서 요청한 동작을 수행할 수 없거나 복구 기한이 만료된 경우
+          - `500 INTERNAL_SERVER_ERROR`: MySQL 또는 Outbox 저장 실패 등 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH),
+      requestBody =
+          @RequestBody(
+              description = "집중 세션 상태 변경 동작",
+              required = true,
+              content =
+                  @Content(
+                      mediaType = MediaType.APPLICATION_JSON_VALUE,
+                      schema = @Schema(implementation = FocusSessionStatusUpdateRequest.class),
+                      examples =
+                          @ExampleObject(
+                              name = "집중 일시정지",
+                              value =
+                                  """
+                              { "action": "PAUSE" }
+                              """))))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "집중 세션 상태 변경 성공",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples =
+                    @ExampleObject(
+                        name = "집중 세션 일시정지 성공",
+                        value =
+                            """
+                            {
+                              "success": true,
+                              "data": {
+                                "sessionId": "session_01J9ABCDEF",
+                                "previousStatus": "FOCUSING",
+                                "status": "PAUSED",
+                                "action": "PAUSE",
+                                "changedAt": "2026-10-13T15:10:00+09:00",
+                                "serverTime": "2026-10-13T15:10:00+09:00",
+                                "currentCycle": 2,
+                                "totalCycles": 3,
+                                "remainingCycles": 2,
+                                "phaseRemainingSeconds": 900,
+                                "phaseEndsAt": null
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T15:10:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "400",
+        description = "요청 본문 또는 action이 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INVALID_REQUEST",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_REQUEST",
+                                "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T15:10:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token이 없거나 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INVALID_ACCESS_TOKEN",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T15:10:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "다른 사용자의 세션이거나 상태 변경 권한이 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "FOCUS_SESSION_STATUS_UPDATE_FORBIDDEN",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "FOCUS_SESSION_STATUS_UPDATE_FORBIDDEN",
+                                "message": "다른 사용자의 집중 세션 상태를 변경할 수 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T15:10:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "404",
+        description = "집중 세션을 찾을 수 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "FOCUS_SESSION_NOT_FOUND",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "FOCUS_SESSION_NOT_FOUND",
+                                "message": "요청한 집중 세션이 존재하지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T15:10:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "409",
+        description = "현재 상태에서 동작할 수 없거나 복구 기한이 만료됨",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INVALID_FOCUS_SESSION_STATE",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_FOCUS_SESSION_STATE",
+                                "message": "현재 집중 세션 상태에서 요청한 동작을 수행할 수 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T15:10:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "MySQL 또는 Outbox 저장 실패",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INTERNAL_SERVER_ERROR",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T15:10:00+09:00"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<FocusSessionStatusUpdateResponse> updateFocusSessionStatus(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "집중 세션 ID", example = "session_01J9ABCDEF", required = true)
+          String sessionId,
+      @Valid FocusSessionStatusUpdateRequest requestBody,
       @Parameter(hidden = true) HttpServletRequest request);
 }

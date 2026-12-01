@@ -31,6 +31,7 @@ class FocusFacadeTest {
   private static final String USER_ID = "user-id";
 
   @Mock private FocusCommandService focusCommandService;
+  @Mock private FocusStatusCommandService focusStatusCommandService;
   @Mock private TodoFocusQueryService todoFocusQueryService;
   @Mock private UserFocusSessionLockService userFocusSessionLockService;
 
@@ -39,7 +40,11 @@ class FocusFacadeTest {
   @BeforeEach
   void setUp() {
     focusFacade =
-        new FocusFacade(focusCommandService, todoFocusQueryService, userFocusSessionLockService);
+        new FocusFacade(
+            focusCommandService,
+            focusStatusCommandService,
+            todoFocusQueryService,
+            userFocusSessionLockService);
   }
 
   @Test

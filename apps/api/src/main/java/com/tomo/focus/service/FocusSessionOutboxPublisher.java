@@ -1,0 +1,67 @@
+package com.tomo.focus.service;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomo.focus.entity.FocusSession;
+import com.tomo.focus.entity.FocusSessionOutbox;
+import com.tomo.focus.entity.FocusSessionOutboxEventType;
+import com.tomo.focus.repository.FocusSessionOutboxRepository;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import org.springframework.stereotype.Component;
+
+/** 집중 세션 접속 정보의 Transactional Outbox 이벤트를 기록한다. */
+@Component
+public class FocusSessionOutboxPublisher {
+  private final FocusSessionOutboxRepository outboxRepository;
+  private final ObjectMapper objectMapper;
+
+  /**
+   * Outbox 저장소와 JSON 변환기를 주입받는다.
+   *
+   * @param outboxRepository 집중 세션 Outbox 저장소
+   * @param objectMapper JSON 변환기
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "Spring이 관리하는 JPA Repository와 ObjectMapper를 주입받는다.")
+  public FocusSessionOutboxPublisher(
+      FocusSessionOutboxRepository outboxRepository, ObjectMapper objectMapper) {
+    this.outboxRepository = outboxRepository;
+    this.objectMapper = objectMapper;
+  }
+
+  /**
+   * 세션 상태와 접속 정보가 포함된 동기화 이벤트를 저장한다.
+   *
+   * @param session 변경된 집중 세션
+   * @param now 이벤트 생성 시각(UTC)
+   */
+  public void publish(FocusSession session, LocalDateTime now) {
+    FocusSessionOutboxEventType eventType =
+        session.getStatus().isTerminal()
+            ? FocusSessionOutboxEventType.DELETE_SESSION
+            : FocusSessionOutboxEventType.SYNC_SESSION;
+    String payload =
+        serialize(
+            new FocusSessionOutboxPayload(
+                session.getUserId(),
+                session.getLastSeenAt().toInstant(ZoneOffset.UTC).toEpochMilli(),
+                Long.toString(session.getEventVersion())));
+    outboxRepository.save(
+        new FocusSessionOutbox(
+            session.getId(), eventType, session.getEventVersion(), payload, now));
+  }
+
+  private String serialize(FocusSessionOutboxPayload payload) {
+    try {
+      return objectMapper.writeValueAsString(payload);
+    } catch (JsonProcessingException exception) {
+      throw new IllegalStateException("집중 세션 Outbox payload를 JSON으로 변환할 수 없습니다.", exception);
+    }
+  }
+
+  private record FocusSessionOutboxPayload(
+      String usersId, long lastSeenAtEpochMillis, String eventVersion) {}
+}

@@ -4,13 +4,17 @@ import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.exception.FocusErrorCode;
+import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionStatusChangeOutcome;
+import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import com.tomo.todo.service.TodoFocusQueryService;
 import com.tomo.todo.service.model.TodoFocusAccess;
 import com.tomo.user.service.UserFocusSessionLockService;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class FocusFacade {
   private final FocusCommandService focusCommandService;
+  private final FocusStatusCommandService focusStatusCommandService;
   private final TodoFocusQueryService todoFocusQueryService;
   private final UserFocusSessionLockService userFocusSessionLockService;
 
@@ -25,14 +30,20 @@ public class FocusFacade {
    * 집중 세션, To-do 검증 및 사용자 잠금 서비스를 주입받는다.
    *
    * @param focusCommandService 집중 세션 생성 서비스
+   * @param focusStatusCommandService 집중 세션 상태 변경 서비스
    * @param todoFocusQueryService 집중 세션 연결용 To-do 조회 계약
    * @param userFocusSessionLockService 사용자별 집중 세션 요청 잠금 서비스
    */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "Spring이 관리하는 집중 세션 상태 변경 서비스를 주입받는다.")
   public FocusFacade(
       FocusCommandService focusCommandService,
+      FocusStatusCommandService focusStatusCommandService,
       TodoFocusQueryService todoFocusQueryService,
       UserFocusSessionLockService userFocusSessionLockService) {
     this.focusCommandService = focusCommandService;
+    this.focusStatusCommandService = focusStatusCommandService;
     this.todoFocusQueryService = todoFocusQueryService;
     this.userFocusSessionLockService = userFocusSessionLockService;
   }
@@ -90,5 +101,26 @@ public class FocusFacade {
     }
     focusCommandService.linkTodo(command);
     return sessionResult;
+  }
+
+  /**
+   * 인증된 사용자의 집중 세션 상태를 변경한다.
+   *
+   * @param command 세션 소유자, 세션 ID와 요청 동작
+   * @return 변경된 상태와 타이머 정보
+   * @throws BusinessException 인증 정보, 접근 권한 또는 상태 전이가 유효하지 않은 경우
+   */
+  public FocusSessionStatusChangeResult changeStatus(ChangeFocusSessionStatusCommand command) {
+    if (command == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    if (command.userId() == null || command.userId().isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+    FocusSessionStatusChangeOutcome outcome = focusStatusCommandService.changeStatus(command);
+    if (outcome.recoveryExpired()) {
+      throw new BusinessException(FocusErrorCode.INVALID_FOCUS_SESSION_STATE);
+    }
+    return outcome.result();
   }
 }

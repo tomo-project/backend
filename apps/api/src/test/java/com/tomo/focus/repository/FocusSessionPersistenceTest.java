@@ -2,12 +2,14 @@ package com.tomo.focus.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomo.focus.entity.FocusInterval;
 import com.tomo.focus.entity.FocusIntervalKind;
 import com.tomo.focus.entity.FocusRound;
 import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.service.FocusCommandService;
+import com.tomo.focus.service.FocusSessionOutboxPublisher;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
@@ -34,6 +36,7 @@ class FocusSessionPersistenceTest {
   @Autowired private FocusSessionRepository focusSessionRepository;
   @Autowired private FocusRoundRepository focusRoundRepository;
   @Autowired private FocusIntervalRepository focusIntervalRepository;
+  @Autowired private FocusSessionOutboxRepository focusSessionOutboxRepository;
 
   @Test
   @DisplayName("문자열 기본 키로 집중 세션을 저장하고 활성 상태를 조회한다")
@@ -170,7 +173,11 @@ class FocusSessionPersistenceTest {
     Clock clock = Clock.fixed(Instant.parse("2026-10-06T01:00:00Z"), ZoneOffset.UTC);
     FocusCommandService focusCommandService =
         new FocusCommandService(
-            focusSessionRepository, focusRoundRepository, focusIntervalRepository, clock);
+            focusSessionRepository,
+            focusRoundRepository,
+            focusIntervalRepository,
+            new FocusSessionOutboxPublisher(focusSessionOutboxRepository, new ObjectMapper()),
+            clock);
 
     // when
     String sessionId =
@@ -191,5 +198,7 @@ class FocusSessionPersistenceTest {
     assertThat(firstInterval.getKind()).isEqualTo(FocusIntervalKind.FOCUS);
     assertThat(firstInterval.getStartedAt()).isEqualTo(firstRound.getStartedAt());
     assertThat(firstInterval.getEndedAt()).isNull();
+    assertThat(focusSessionOutboxRepository.findAll()).hasSize(1);
+    assertThat(focusSessionOutboxRepository.findAll().get(0).getEventVersion()).isEqualTo(1);
   }
 }
