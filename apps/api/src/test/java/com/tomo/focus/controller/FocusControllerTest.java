@@ -3,19 +3,24 @@ package com.tomo.focus.controller;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.tomo.common.auth.config.SecurityConfig;
 import com.tomo.common.auth.token.AccessTokenProvider;
+import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.service.FocusFacade;
+import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import com.tomo.user.service.LoginSessionService;
 import io.jsonwebtoken.Jwts;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -132,6 +137,69 @@ class FocusControllerTest {
     result
         .andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.error.code").value("INVALID_ACCESS_TOKEN"));
+    verifyNoInteractions(focusFacade);
+  }
+
+  @Test
+  @DisplayName("인증된 사용자가 To-do 연결 요청을 보내면 세션 상태와 설정값을 반환한다")
+  void linksTodoToFocusSession() throws Exception {
+    // given
+    String token = accessToken();
+    String sessionId = "session_01J9ABCDEF";
+    LinkFocusSessionTodoCommand command = new LinkFocusSessionTodoCommand(USER_ID, sessionId, 1L);
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(focusFacade.linkTodo(command))
+        .thenReturn(
+            new FocusSessionTodoLinkResult(
+                sessionId,
+                FocusSessionStatus.FOCUSING,
+                25,
+                5,
+                4,
+                OffsetDateTime.parse("2026-10-06T01:00:00Z")));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            patch(PATH + "/" + sessionId + "/todo")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"todoId\":1}"));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.sessionId").value(sessionId))
+        .andExpect(jsonPath("$.data.status").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.focusMinutes").value(25))
+        .andExpect(jsonPath("$.data.breakMinutes").value(5))
+        .andExpect(jsonPath("$.data.repeatCount").value(4))
+        .andExpect(jsonPath("$.data.startedAt").value("2026-10-06T01:00:00Z"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    verify(focusFacade).linkTodo(command);
+  }
+
+  @Test
+  @DisplayName("To-do ID가 양수가 아니면 400 INVALID_REQUEST를 반환한다")
+  void rejectsInvalidTodoIdForLink() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            patch(PATH + "/session_01J9ABCDEF/todo")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"todoId\":0}"));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
     verifyNoInteractions(focusFacade);
   }
 

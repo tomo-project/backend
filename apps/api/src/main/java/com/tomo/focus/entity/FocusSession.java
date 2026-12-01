@@ -100,4 +100,8 @@ public class FocusSession {
   public int getBreakSeconds() {
     return breakSeconds;
   }
+
+  public LocalDateTime getStartedAt() {
+    return startedAt;
+  }
 }

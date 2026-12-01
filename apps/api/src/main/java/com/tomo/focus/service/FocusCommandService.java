@@ -6,8 +6,10 @@ import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.repository.FocusSessionRepository;
+import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -22,6 +24,8 @@ public class FocusCommandService {
   private static final Logger LOG = LoggerFactory.getLogger(FocusCommandService.class);
   private static final List<FocusSessionStatus> ACTIVE_STATUSES =
       List.of(FocusSessionStatus.FOCUSING, FocusSessionStatus.RESTING, FocusSessionStatus.PAUSED);
+  private static final List<FocusSessionStatus> TERMINAL_STATUSES =
+      List.of(FocusSessionStatus.COMPLETED, FocusSessionStatus.STOPPED);
   private static final int MAX_MINUTES = Integer.MAX_VALUE / 60;
 
   private final FocusSessionRepository focusSessionRepository;
@@ -62,6 +66,59 @@ public class FocusCommandService {
             now);
     FocusSession saved = focusSessionRepository.saveAndFlush(session);
     return new FocusSessionResult(saved.getId());
+  }
+
+  /**
+   * 집중 세션의 To-do 연결 대상 세션을 조회하고 접근 가능 여부를 확인한다.
+   *
+   * @param command 세션 소유자, 세션 ID와 연결할 To-do ID
+   * @return 변경 후 응답에 사용할 집중 세션 정보
+   * @throws BusinessException 세션 ID가 잘못되었거나 세션이 없거나 소유자가 아니거나 세션이 종료된 경우
+   */
+  public FocusSessionTodoLinkResult getSessionForTodoLink(LinkFocusSessionTodoCommand command) {
+    validateTodoLinkCommand(command);
+    FocusSession session =
+        focusSessionRepository
+            .findById(command.sessionId())
+            .orElseThrow(() -> new BusinessException(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
+    if (!session.getUserId().equals(command.userId())) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
+    }
+    if (TERMINAL_STATUSES.contains(session.getStatus())) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_CONFLICT);
+    }
+    return FocusSessionTodoLinkResult.from(session);
+  }
+
+  /**
+   * To-do 연결을 종료 상태 전이와 경합하지 않도록 조건부 갱신한다.
+   *
+   * @param command 세션 소유자, 세션 ID와 연결할 To-do ID
+   * @throws BusinessException 세션이 조회 후 종료 상태로 전이된 경우
+   */
+  public void linkTodo(LinkFocusSessionTodoCommand command) {
+    int updatedCount =
+        focusSessionRepository.updateTodoId(
+            command.sessionId(),
+            command.userId(),
+            command.todoId(),
+            LocalDateTime.now(ZoneOffset.UTC),
+            TERMINAL_STATUSES);
+    if (updatedCount != 1) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_CONFLICT);
+    }
+  }
+
+  private static void validateTodoLinkCommand(LinkFocusSessionTodoCommand command) {
+    if (command == null
+        || command.userId() == null
+        || command.userId().isBlank()
+        || command.sessionId() == null
+        || command.sessionId().isBlank()
+        || command.todoId() == null
+        || command.todoId() <= 0) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
   }
 
   /**

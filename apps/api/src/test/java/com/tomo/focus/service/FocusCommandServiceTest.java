@@ -13,9 +13,14 @@ import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.repository.FocusSessionRepository;
+import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -101,5 +106,77 @@ class FocusCommandServiceTest {
             BusinessException.class,
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+  }
+
+  @Test
+  @DisplayName("소유자의 진행 중 세션은 To-do 연결 응답에 필요한 값으로 조회한다")
+  void getsOwnedActiveSessionForTodoLink() {
+    // given
+    LinkFocusSessionTodoCommand command =
+        new LinkFocusSessionTodoCommand(USER_ID, "session_01J9ABCDEF", 1L);
+    FocusSession session =
+        new FocusSession(
+            command.sessionId(), USER_ID, null, 4, 1500, 300, LocalDateTime.of(2026, 10, 6, 1, 0));
+    when(focusSessionRepository.findById(command.sessionId())).thenReturn(Optional.of(session));
+
+    // when
+    FocusSessionTodoLinkResult result = focusCommandService.getSessionForTodoLink(command);
+
+    // then
+    assertThat(result.sessionId()).isEqualTo(command.sessionId());
+    assertThat(result.status()).isEqualTo(FocusSessionStatus.FOCUSING);
+    assertThat(result.focusMinutes()).isEqualTo(25);
+    assertThat(result.breakMinutes()).isEqualTo(5);
+    assertThat(result.repeatCount()).isEqualTo(4);
+    assertThat(result.startedAt().getOffset()).isEqualTo(ZoneOffset.UTC);
+  }
+
+  @Test
+  @DisplayName("존재하지 않는 집중 세션은 FOCUS_SESSION_NOT_FOUND로 거부한다")
+  void rejectsMissingSessionForTodoLink() {
+    // given
+    LinkFocusSessionTodoCommand command =
+        new LinkFocusSessionTodoCommand(USER_ID, "missing-session", 1L);
+    when(focusSessionRepository.findById(command.sessionId())).thenReturn(Optional.empty());
+
+    // when
+    Throwable thrown = catchThrowable(() -> focusCommandService.getSessionForTodoLink(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("다른 사용자의 집중 세션은 FOCUS_SESSION_TODO_LINK_FORBIDDEN으로 거부한다")
+  void rejectsSessionOwnedByAnotherUserForTodoLink() {
+    // given
+    LinkFocusSessionTodoCommand command =
+        new LinkFocusSessionTodoCommand(USER_ID, "session_01J9ABCDEF", 1L);
+    FocusSession session =
+        new FocusSession(
+            command.sessionId(),
+            "another-user",
+            null,
+            4,
+            1500,
+            300,
+            LocalDateTime.now(ZoneOffset.UTC));
+    when(focusSessionRepository.findById(command.sessionId())).thenReturn(Optional.of(session));
+
+    // when
+    Throwable thrown = catchThrowable(() -> focusCommandService.getSessionForTodoLink(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN));
   }
 }

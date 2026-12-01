@@ -4,8 +4,10 @@ import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.exception.FocusErrorCode;
+import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import com.tomo.todo.service.TodoFocusQueryService;
 import com.tomo.todo.service.model.TodoFocusAccess;
 import com.tomo.user.service.UserFocusSessionLockService;
@@ -66,5 +68,33 @@ public class FocusFacade {
       }
     }
     return focusCommandService.startSession(command);
+  }
+
+  /**
+   * 인증된 사용자의 집중 세션에 소유한 To-do를 연결한다.
+   *
+   * @param command 집중 세션과 연결할 To-do 입력 값
+   * @return To-do 연결 후 집중 세션 정보
+   * @throws BusinessException 세션이 없거나 권한이 없거나 To-do 접근이 불가능하거나 세션이 종료된 경우
+   */
+  @Transactional
+  public FocusSessionTodoLinkResult linkTodo(LinkFocusSessionTodoCommand command) {
+    if (command == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    if (command.userId() == null || command.userId().isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+    FocusSessionTodoLinkResult sessionResult = focusCommandService.getSessionForTodoLink(command);
+    TodoFocusAccess todoFocusAccess =
+        todoFocusQueryService.getTodoFocusAccess(command.userId(), command.todoId());
+    if (todoFocusAccess == TodoFocusAccess.NOT_FOUND) {
+      throw new BusinessException(FocusErrorCode.TODO_NOT_FOUND);
+    }
+    if (todoFocusAccess == TodoFocusAccess.FORBIDDEN) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
+    }
+    focusCommandService.linkTodo(command);
+    return sessionResult;
   }
 }
