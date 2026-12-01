@@ -54,7 +54,8 @@ class FocusSessionPersistenceTest {
                 List.of(
                     FocusSessionStatus.FOCUSING,
                     FocusSessionStatus.RESTING,
-                    FocusSessionStatus.PAUSED)))
+                    FocusSessionStatus.PAUSED,
+                    FocusSessionStatus.AWAITING_EXTENSION)))
         .isTrue();
   }
 

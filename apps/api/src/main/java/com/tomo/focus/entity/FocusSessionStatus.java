@@ -5,6 +5,7 @@ public enum FocusSessionStatus {
   FOCUSING,
   RESTING,
   PAUSED,
+  AWAITING_EXTENSION,
   COMPLETED,
   STOPPED
 }

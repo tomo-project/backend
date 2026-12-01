@@ -23,7 +23,11 @@ import org.springframework.stereotype.Service;
 public class FocusCommandService {
   private static final Logger LOG = LoggerFactory.getLogger(FocusCommandService.class);
   private static final List<FocusSessionStatus> ACTIVE_STATUSES =
-      List.of(FocusSessionStatus.FOCUSING, FocusSessionStatus.RESTING, FocusSessionStatus.PAUSED);
+      List.of(
+          FocusSessionStatus.FOCUSING,
+          FocusSessionStatus.RESTING,
+          FocusSessionStatus.PAUSED,
+          FocusSessionStatus.AWAITING_EXTENSION);
   private static final List<FocusSessionStatus> TERMINAL_STATUSES =
       List.of(FocusSessionStatus.COMPLETED, FocusSessionStatus.STOPPED);
   private static final int MAX_MINUTES = Integer.MAX_VALUE / 60;

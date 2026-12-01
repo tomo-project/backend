@@ -48,3 +48,13 @@ ALTER TABLE `category`
 
 ALTER TABLE `todos`
   RENAME COLUMN `category_nm` TO `name`;
+
+ALTER TABLE `focus_sessions`
+  MODIFY COLUMN `status` ENUM(
+    'FOCUSING',
+    'RESTING',
+    'PAUSED',
+    'AWAITING_EXTENSION',
+    'COMPLETED',
+    'STOPPED'
+  ) NOT NULL DEFAULT 'FOCUSING' COMMENT '진행 상태';

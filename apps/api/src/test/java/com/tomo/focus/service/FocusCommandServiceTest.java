@@ -33,7 +33,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class FocusCommandServiceTest {
   private static final String USER_ID = "user-id";
   private final List<FocusSessionStatus> activeStatuses =
-      List.of(FocusSessionStatus.FOCUSING, FocusSessionStatus.RESTING, FocusSessionStatus.PAUSED);
+      List.of(
+          FocusSessionStatus.FOCUSING,
+          FocusSessionStatus.RESTING,
+          FocusSessionStatus.PAUSED,
+          FocusSessionStatus.AWAITING_EXTENSION);
 
   @Mock private FocusSessionRepository focusSessionRepository;
 
