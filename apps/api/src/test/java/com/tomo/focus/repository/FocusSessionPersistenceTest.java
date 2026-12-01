@@ -2,12 +2,19 @@ package com.tomo.focus.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.tomo.focus.entity.FocusInterval;
+import com.tomo.focus.entity.FocusIntervalKind;
+import com.tomo.focus.entity.FocusRound;
 import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
+import com.tomo.focus.service.FocusCommandService;
+import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.user.entity.User;
 import jakarta.persistence.EntityManager;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -25,6 +32,8 @@ import org.springframework.test.context.ActiveProfiles;
 class FocusSessionPersistenceTest {
   @Autowired private EntityManager entityManager;
   @Autowired private FocusSessionRepository focusSessionRepository;
+  @Autowired private FocusRoundRepository focusRoundRepository;
+  @Autowired private FocusIntervalRepository focusIntervalRepository;
 
   @Test
   @DisplayName("문자열 기본 키로 집중 세션을 저장하고 활성 상태를 조회한다")
@@ -149,5 +158,38 @@ class FocusSessionPersistenceTest {
     // then
     assertThat(updatedCount).isZero();
     assertThat(focusSessionRepository.findById(session.getId()).orElseThrow().getTodoId()).isNull();
+  }
+
+  @Test
+  @DisplayName("세션을 시작하면 첫 회차와 FOCUS 구간을 함께 저장한다")
+  void startsSessionWithInitialRoundAndFocusInterval() {
+    // given
+    User user = new User(LocalDateTime.now(ZoneOffset.UTC));
+    entityManager.persist(user);
+    entityManager.flush();
+    Clock clock = Clock.fixed(Instant.parse("2026-10-06T01:00:00Z"), ZoneOffset.UTC);
+    FocusCommandService focusCommandService =
+        new FocusCommandService(
+            focusSessionRepository, focusRoundRepository, focusIntervalRepository, clock);
+
+    // when
+    String sessionId =
+        focusCommandService
+            .startSession(new StartFocusSessionCommand(user.getId(), 25, 5, 3, null))
+            .sessionId();
+
+    // then
+    FocusSession session = focusSessionRepository.findById(sessionId).orElseThrow();
+    FocusRound firstRound = focusRoundRepository.findAll().get(0);
+    FocusInterval firstInterval = focusIntervalRepository.findAll().get(0);
+    assertThat(firstRound.getSessionId()).isEqualTo(sessionId);
+    assertThat(firstRound.getRoundNo()).isEqualTo(1);
+    assertThat(firstRound.getPlannedFocusSeconds()).isEqualTo(1500);
+    assertThat(firstRound.getPlannedBreakSeconds()).isEqualTo(300);
+    assertThat(firstRound.getStartedAt()).isEqualTo(session.getStartedAt());
+    assertThat(firstInterval.getRoundId()).isEqualTo(firstRound.getId());
+    assertThat(firstInterval.getKind()).isEqualTo(FocusIntervalKind.FOCUS);
+    assertThat(firstInterval.getStartedAt()).isEqualTo(firstRound.getStartedAt());
+    assertThat(firstInterval.getEndedAt()).isNull();
   }
 }

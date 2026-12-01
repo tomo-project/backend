@@ -2,21 +2,27 @@ package com.tomo.focus.service;
 
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
+import com.tomo.focus.entity.FocusInterval;
+import com.tomo.focus.entity.FocusIntervalKind;
+import com.tomo.focus.entity.FocusRound;
 import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.exception.FocusErrorCode;
+import com.tomo.focus.repository.FocusIntervalRepository;
+import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
+import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 집중 세션 생성 업무를 수행한다. */
 @Service
@@ -33,14 +39,27 @@ public class FocusCommandService {
   private static final int MAX_MINUTES = Integer.MAX_VALUE / 60;
 
   private final FocusSessionRepository focusSessionRepository;
+  private final FocusRoundRepository focusRoundRepository;
+  private final FocusIntervalRepository focusIntervalRepository;
+  private final Clock clock;
 
   /**
-   * 집중 세션 저장소를 주입받는다.
+   * 집중 세션과 회차·구간 저장소 및 기준 시각을 주입받는다.
    *
    * @param focusSessionRepository 집중 세션 저장소
+   * @param focusRoundRepository 집중 세션 회차 저장소
+   * @param focusIntervalRepository 집중 세션 시간 구간 저장소
+   * @param clock UTC 기준 시계
    */
-  public FocusCommandService(FocusSessionRepository focusSessionRepository) {
+  public FocusCommandService(
+      FocusSessionRepository focusSessionRepository,
+      FocusRoundRepository focusRoundRepository,
+      FocusIntervalRepository focusIntervalRepository,
+      Clock clock) {
     this.focusSessionRepository = focusSessionRepository;
+    this.focusRoundRepository = focusRoundRepository;
+    this.focusIntervalRepository = focusIntervalRepository;
+    this.clock = clock;
   }
 
   /**
@@ -50,6 +69,7 @@ public class FocusCommandService {
    * @return 생성된 집중 세션의 문자열 기본 키
    * @throws BusinessException 요청 값이 유효하지 않거나 활성 집중 세션이 이미 있는 경우
    */
+  @Transactional
   public FocusSessionResult startSession(StartFocusSessionCommand command) {
     validateStartCommand(command);
     if (focusSessionRepository.existsByUserIdAndStatusIn(command.userId(), ACTIVE_STATUSES)) {
@@ -58,7 +78,7 @@ public class FocusCommandService {
     }
 
     String sessionId = "session_" + UUID.randomUUID().toString().replace("-", "");
-    LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+    LocalDateTime now = LocalDateTime.now(clock);
     FocusSession session =
         new FocusSession(
             sessionId,
@@ -69,6 +89,12 @@ public class FocusCommandService {
             Math.multiplyExact(command.breakMinutes(), 60),
             now);
     FocusSession saved = focusSessionRepository.saveAndFlush(session);
+    FocusRound firstRound =
+        focusRoundRepository.saveAndFlush(
+            new FocusRound(
+                saved.getId(), 1, saved.getFocusSeconds(), saved.getBreakSeconds(), now));
+    focusIntervalRepository.saveAndFlush(
+        new FocusInterval(firstRound.getId(), FocusIntervalKind.FOCUS, now));
     return new FocusSessionResult(saved.getId());
   }
 
@@ -106,7 +132,7 @@ public class FocusCommandService {
             command.sessionId(),
             command.userId(),
             command.todoId(),
-            LocalDateTime.now(ZoneOffset.UTC),
+            LocalDateTime.now(clock),
             TERMINAL_STATUSES);
     if (updatedCount != 1) {
       throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_CONFLICT);

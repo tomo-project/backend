@@ -9,14 +9,21 @@ import static org.mockito.Mockito.when;
 
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
+import com.tomo.focus.entity.FocusInterval;
+import com.tomo.focus.entity.FocusIntervalKind;
+import com.tomo.focus.entity.FocusRound;
 import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.exception.FocusErrorCode;
+import com.tomo.focus.repository.FocusIntervalRepository;
+import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -40,12 +47,17 @@ class FocusCommandServiceTest {
           FocusSessionStatus.AWAITING_EXTENSION);
 
   @Mock private FocusSessionRepository focusSessionRepository;
+  @Mock private FocusRoundRepository focusRoundRepository;
+  @Mock private FocusIntervalRepository focusIntervalRepository;
 
   private FocusCommandService focusCommandService;
 
   @BeforeEach
   void setUp() {
-    focusCommandService = new FocusCommandService(focusSessionRepository);
+    Clock clock = Clock.fixed(Instant.parse("2026-10-06T01:00:00Z"), ZoneOffset.UTC);
+    focusCommandService =
+        new FocusCommandService(
+            focusSessionRepository, focusRoundRepository, focusIntervalRepository, clock);
   }
 
   @Test
@@ -56,6 +68,8 @@ class FocusCommandServiceTest {
     when(focusSessionRepository.existsByUserIdAndStatusIn(USER_ID, activeStatuses))
         .thenReturn(false);
     when(focusSessionRepository.saveAndFlush(any(FocusSession.class)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    when(focusRoundRepository.saveAndFlush(any(FocusRound.class)))
         .thenAnswer(invocation -> invocation.getArgument(0));
 
     // when
@@ -71,6 +85,19 @@ class FocusCommandServiceTest {
     assertThat(saved.getBreakSeconds()).isEqualTo(300);
     assertThat(saved.getRepeatCount()).isEqualTo(4);
     assertThat(saved.getStatus()).isEqualTo(FocusSessionStatus.FOCUSING);
+    ArgumentCaptor<FocusRound> roundCaptor = ArgumentCaptor.forClass(FocusRound.class);
+    verify(focusRoundRepository).saveAndFlush(roundCaptor.capture());
+    FocusRound firstRound = roundCaptor.getValue();
+    assertThat(firstRound.getSessionId()).isEqualTo(saved.getId());
+    assertThat(firstRound.getRoundNo()).isEqualTo(1);
+    assertThat(firstRound.getPlannedFocusSeconds()).isEqualTo(1500);
+    assertThat(firstRound.getPlannedBreakSeconds()).isEqualTo(300);
+    assertThat(firstRound.getStartedAt()).isEqualTo(saved.getStartedAt());
+    ArgumentCaptor<FocusInterval> intervalCaptor = ArgumentCaptor.forClass(FocusInterval.class);
+    verify(focusIntervalRepository).saveAndFlush(intervalCaptor.capture());
+    FocusInterval firstInterval = intervalCaptor.getValue();
+    assertThat(firstInterval.getKind()).isEqualTo(FocusIntervalKind.FOCUS);
+    assertThat(firstInterval.getStartedAt()).isEqualTo(saved.getStartedAt());
   }
 
   @Test
@@ -92,6 +119,8 @@ class FocusCommandServiceTest {
                 assertThat(exception.getErrorCode())
                     .isEqualTo(FocusErrorCode.FOCUS_SESSION_ALREADY_ACTIVE));
     verify(focusSessionRepository, never()).saveAndFlush(any(FocusSession.class));
+    verify(focusRoundRepository, never()).saveAndFlush(any(FocusRound.class));
+    verify(focusIntervalRepository, never()).saveAndFlush(any(FocusInterval.class));
   }
 
   @Test
