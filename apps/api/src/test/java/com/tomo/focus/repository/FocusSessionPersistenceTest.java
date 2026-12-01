@@ -201,4 +201,38 @@ class FocusSessionPersistenceTest {
     assertThat(focusSessionOutboxRepository.findAll()).hasSize(1);
     assertThat(focusSessionOutboxRepository.findAll().get(0).getEventVersion()).isEqualTo(1);
   }
+
+  @Test
+  @DisplayName("완료된 마지막 회차의 집중시간을 연장하고 회차 종료 시각을 초기화한다")
+  void extendsCompletedRoundFocusTime() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 6, 1, 0);
+    User user = new User(startedAt);
+    entityManager.persist(user);
+    FocusSession session =
+        new FocusSession("session_extension_query", user.getId(), null, 1, 1500, 300, startedAt);
+    entityManager.persist(session);
+    FocusRound round = new FocusRound(session.getId(), 1, 1500, 300, startedAt);
+    entityManager.persist(round);
+    entityManager.flush();
+    entityManager
+        .createNativeQuery(
+            "UPDATE focus_rounds SET focus_completed_at = :completedAt, ended_at = :endedAt "
+                + "WHERE round_id = :roundId")
+        .setParameter("completedAt", startedAt)
+        .setParameter("endedAt", startedAt)
+        .setParameter("roundId", round.getId())
+        .executeUpdate();
+
+    // when
+    int updatedCount = focusRoundRepository.extendCompletedFocus(round.getId(), 1500, 1800);
+    entityManager.clear();
+
+    // then
+    FocusRound extendedRound = focusRoundRepository.findById(round.getId()).orElseThrow();
+    assertThat(updatedCount).isEqualTo(1);
+    assertThat(extendedRound.getPlannedFocusSeconds()).isEqualTo(1800);
+    assertThat(extendedRound.getFocusCompletedAt()).isEqualTo(startedAt);
+    assertThat(extendedRound.getEndedAt()).isNull();
+  }
 }

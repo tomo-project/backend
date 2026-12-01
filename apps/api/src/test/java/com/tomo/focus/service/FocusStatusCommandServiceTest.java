@@ -3,6 +3,8 @@ package com.tomo.focus.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -10,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.tomo.common.exception.BusinessException;
+import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.entity.FocusInterval;
 import com.tomo.focus.entity.FocusIntervalKind;
 import com.tomo.focus.entity.FocusRound;
@@ -21,6 +24,7 @@ import com.tomo.focus.repository.FocusIntervalRepository;
 import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
+import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionStatusChangeOutcome;
 import com.tomo.user.repository.UserRepository;
 import com.tomo.user.service.UserFocusSessionLockService;
@@ -228,6 +232,148 @@ class FocusStatusCommandServiceTest {
     assertThat(outcome.result().phaseRemainingSeconds()).isNull();
     assertThat(outcome.result().phaseEndsAt()).isNull();
     verify(outboxPublisher).publish(completedVersionedSession, STARTED_AT.plusSeconds(10));
+  }
+
+  @Test
+  @DisplayName("마지막 기본 집중이 끝난 세션은 같은 회차에 연장 시간을 더하고 FOCUS를 다시 시작한다")
+  void extendsLastRoundAndPublishesOutbox() {
+    LocalDateTime changedAt = STARTED_AT.plusSeconds(10);
+    FocusSession awaitingSession = session(FocusSessionStatus.AWAITING_EXTENSION, STARTED_AT, 0);
+    FocusSession focusingSession = session(FocusSessionStatus.FOCUSING, STARTED_AT, 0);
+    FocusSession contactedSession = session(FocusSessionStatus.FOCUSING, changedAt, 1);
+    FocusRound completedRound = round(3, 1500, 300, STARTED_AT, STARTED_AT);
+    FocusRound extendedRound = round(3, 1800, 300, STARTED_AT, null);
+    FocusInterval closedFocus =
+        interval(FocusIntervalKind.FOCUS, STARTED_AT, STARTED_AT.plusSeconds(1500));
+
+    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
+    when(focusSessionRepository.findByIdForUpdate(SESSION_ID))
+        .thenReturn(
+            Optional.of(awaitingSession),
+            Optional.of(focusingSession),
+            Optional.of(contactedSession));
+    when(focusRoundRepository.findAllBySessionIdOrderByRoundNoAsc(SESSION_ID))
+        .thenReturn(List.of(completedRound));
+    when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(3L)))
+        .thenReturn(List.of(closedFocus));
+    when(focusRoundRepository.extendCompletedFocus(3L, 1500, 1800)).thenReturn(1);
+    when(focusRoundRepository.findById(3L)).thenReturn(Optional.of(extendedRound));
+    when(focusSessionRepository.updateStatus(SESSION_ID, FocusSessionStatus.FOCUSING, changedAt))
+        .thenReturn(1);
+    when(focusSessionRepository.recordSuccessfulContact(SESSION_ID, changedAt)).thenReturn(1);
+    when(focusIntervalRepository.saveAndFlush(any(FocusInterval.class)))
+        .thenAnswer(invocation -> invocation.<FocusInterval>getArgument(0));
+
+    boolean recoveryExpired =
+        service.extendSession(new ExtendFocusSessionCommand(USER_ID, SESSION_ID, 5));
+
+    assertThat(recoveryExpired).isFalse();
+    verify(focusRoundRepository).extendCompletedFocus(3L, 1500, 1800);
+    verify(focusSessionRepository).updateStatus(SESSION_ID, FocusSessionStatus.FOCUSING, changedAt);
+    verify(focusSessionRepository).recordSuccessfulContact(SESSION_ID, changedAt);
+    verify(focusIntervalRepository)
+        .saveAndFlush(
+            org.mockito.ArgumentMatchers.argThat(
+                interval ->
+                    interval.getRoundId().equals(3L)
+                        && interval.getKind() == FocusIntervalKind.FOCUS
+                        && interval.getStartedAt().equals(changedAt)));
+    verify(outboxPublisher).publish(contactedSession, changedAt);
+  }
+
+  @Test
+  @DisplayName("연장 시간이 계획 집중시간의 정수 범위를 넘으면 INVALID_REQUEST로 거부한다")
+  void rejectsExtensionWhenPlannedFocusSecondsOverflow() {
+    FocusSession awaitingSession = session(FocusSessionStatus.AWAITING_EXTENSION, STARTED_AT, 0);
+    FocusRound completedRound = round(3, Integer.MAX_VALUE, 300, STARTED_AT, STARTED_AT);
+
+    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
+    when(focusSessionRepository.findByIdForUpdate(SESSION_ID))
+        .thenReturn(Optional.of(awaitingSession));
+    when(focusRoundRepository.findAllBySessionIdOrderByRoundNoAsc(SESSION_ID))
+        .thenReturn(List.of(completedRound));
+    when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(3L)))
+        .thenReturn(List.of());
+
+    Throwable thrown =
+        catchThrowable(
+            () -> service.extendSession(new ExtendFocusSessionCommand(USER_ID, SESSION_ID, 1)));
+
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verify(focusRoundRepository, never()).extendCompletedFocus(anyLong(), anyInt(), anyInt());
+    verify(focusSessionRepository, never()).recordSuccessfulContact(any(), any());
+    verify(outboxPublisher, never()).publish(any(), any());
+  }
+
+  @Test
+  @DisplayName("연장 대기 상태가 아니면 FOCUS_SESSION_EXTENSION_CONFLICT로 거부하고 접속을 갱신하지 않는다")
+  void rejectsExtensionOutsideAwaitingState() {
+    FocusSession focusingSession = session(FocusSessionStatus.FOCUSING, STARTED_AT, 0);
+    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
+    when(focusSessionRepository.findByIdForUpdate(SESSION_ID))
+        .thenReturn(Optional.of(focusingSession));
+
+    Throwable thrown =
+        catchThrowable(
+            () -> service.extendSession(new ExtendFocusSessionCommand(USER_ID, SESSION_ID, 5)));
+
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_EXTENSION_CONFLICT));
+    verify(focusSessionRepository, never()).recordSuccessfulContact(any(), any());
+    verify(outboxPublisher, never()).publish(any(), any());
+  }
+
+  @Test
+  @DisplayName("복구 기한 만료 후 연장은 기존 접속 시각까지 정산하고 접속을 갱신하지 않는다")
+  void settlesExpiredSessionWithoutRecordingExtensionContact() {
+    LocalDateTime requestTime = STARTED_AT.plusSeconds(300);
+    service =
+        new FocusStatusCommandService(
+            focusSessionRepository,
+            focusRoundRepository,
+            focusIntervalRepository,
+            outboxPublisher,
+            userFocusSessionLockService,
+            userRepository,
+            Clock.fixed(requestTime.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+    FocusSession awaitingSession = session(FocusSessionStatus.AWAITING_EXTENSION, STARTED_AT, 0);
+    FocusSession completedSession = session(FocusSessionStatus.COMPLETED, STARTED_AT, 0);
+    FocusSession completedVersionedSession = session(FocusSessionStatus.COMPLETED, STARTED_AT, 1);
+    List<FocusRound> completedRounds =
+        List.of(
+            round(1, 1500, 300, STARTED_AT, STARTED_AT),
+            round(2, 1500, 300, STARTED_AT, STARTED_AT),
+            round(3, 1500, 300, STARTED_AT, STARTED_AT));
+
+    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
+    when(focusSessionRepository.findByIdForUpdate(SESSION_ID))
+        .thenReturn(
+            Optional.of(awaitingSession),
+            Optional.of(completedSession),
+            Optional.of(completedVersionedSession));
+    when(focusRoundRepository.findAllBySessionIdOrderByRoundNoAsc(SESSION_ID))
+        .thenReturn(completedRounds);
+    when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(1L, 2L, 3L)))
+        .thenReturn(List.of());
+    when(focusSessionRepository.updateStatus(SESSION_ID, FocusSessionStatus.COMPLETED, STARTED_AT))
+        .thenReturn(1);
+    when(focusSessionRepository.incrementEventVersion(SESSION_ID)).thenReturn(1);
+
+    boolean recoveryExpired =
+        service.extendSession(new ExtendFocusSessionCommand(USER_ID, SESSION_ID, 5));
+
+    assertThat(recoveryExpired).isTrue();
+    verify(focusSessionRepository, never()).recordSuccessfulContact(any(), any());
+    verify(focusRoundRepository, never()).extendCompletedFocus(anyLong(), anyInt(), anyInt());
+    verify(outboxPublisher).publish(completedVersionedSession, requestTime);
   }
 
   private void prepare(FocusSession session, FocusRound round, FocusInterval openInterval) {

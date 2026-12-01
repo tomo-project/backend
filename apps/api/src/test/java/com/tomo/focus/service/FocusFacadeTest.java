@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.exception.FocusErrorCode;
+import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
@@ -192,5 +193,34 @@ class FocusFacadeTest {
                 assertThat(exception.getErrorCode())
                     .isEqualTo(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN));
     verify(focusCommandService, org.mockito.Mockito.never()).linkTodo(command);
+  }
+
+  @Test
+  @DisplayName("세션 연장 요청은 상태 변경 서비스로 전달한다")
+  void extendsFocusSession() {
+    ExtendFocusSessionCommand command =
+        new ExtendFocusSessionCommand(USER_ID, "session_01J9ABCDEF", 5);
+    when(focusStatusCommandService.extendSession(command)).thenReturn(false);
+
+    focusFacade.extendSession(command);
+
+    verify(focusStatusCommandService).extendSession(command);
+  }
+
+  @Test
+  @DisplayName("복구 기한이 지난 세션의 연장 요청은 FOCUS_SESSION_EXTENSION_CONFLICT로 거부한다")
+  void rejectsExtensionAfterRecoveryDeadline() {
+    ExtendFocusSessionCommand command =
+        new ExtendFocusSessionCommand(USER_ID, "session_01J9ABCDEF", 5);
+    when(focusStatusCommandService.extendSession(command)).thenReturn(true);
+
+    Throwable thrown = catchThrowable(() -> focusFacade.extendSession(command));
+
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_EXTENSION_CONFLICT));
   }
 }

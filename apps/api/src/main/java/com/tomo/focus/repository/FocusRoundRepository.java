@@ -44,4 +44,25 @@ public interface FocusRoundRepository extends JpaRepository<FocusRound, Long> {
       "update FocusRound r set r.endedAt = :endedAt "
           + "where r.id = :roundId and r.endedAt is null")
   int markEnded(@Param("roundId") Long roundId, @Param("endedAt") LocalDateTime endedAt);
+
+  /**
+   * 완료된 회차의 계획 집중시간을 연장하고 회차를 다시 연다.
+   *
+   * @param roundId 회차 ID
+   * @param expectedPlannedFocusSeconds 현재 계획 집중시간(초)
+   * @param plannedFocusSeconds 연장 후 계획 집중시간(초)
+   * @return 갱신된 행 수
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      "update FocusRound r "
+          + "set r.plannedFocusSeconds = :plannedFocusSeconds, r.endedAt = null "
+          + "where r.id = :roundId "
+          + "and r.plannedFocusSeconds = :expectedPlannedFocusSeconds "
+          + "and r.focusCompletedAt is not null "
+          + "and r.endedAt is not null")
+  int extendCompletedFocus(
+      @Param("roundId") Long roundId,
+      @Param("expectedPlannedFocusSeconds") int expectedPlannedFocusSeconds,
+      @Param("plannedFocusSeconds") int plannedFocusSeconds);
 }

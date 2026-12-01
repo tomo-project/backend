@@ -5,6 +5,7 @@ import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
+import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
@@ -122,5 +123,24 @@ public class FocusFacade {
       throw new BusinessException(FocusErrorCode.INVALID_FOCUS_SESSION_STATE);
     }
     return outcome.result();
+  }
+
+  /**
+   * 인증된 사용자의 마지막 기본 회차 집중시간을 연장한다.
+   *
+   * @param command 세션 소유자, 세션 ID와 연장 시간
+   * @throws BusinessException 인증 정보, 접근 권한, 세션 상태 또는 연장 시간이 유효하지 않은 경우
+   */
+  public void extendSession(ExtendFocusSessionCommand command) {
+    if (command == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    if (command.userId() == null || command.userId().isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+    boolean recoveryExpired = focusStatusCommandService.extendSession(command);
+    if (recoveryExpired) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_EXTENSION_CONFLICT);
+    }
   }
 }

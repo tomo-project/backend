@@ -14,6 +14,7 @@ import com.tomo.focus.entity.FocusSessionAction;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.service.FocusFacade;
 import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
+import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
@@ -261,6 +262,45 @@ class FocusControllerTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"action\":\"INVALID\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    verifyNoInteractions(focusFacade);
+  }
+
+  @Test
+  @DisplayName("인증된 사용자가 세션 연장을 요청하면 데이터 없이 공통 메타데이터를 반환한다")
+  void extendsFocusSession() throws Exception {
+    String token = accessToken();
+    String sessionId = "session_01J9ABCDEF";
+    ExtendFocusSessionCommand command = new ExtendFocusSessionCommand(USER_ID, sessionId, 5);
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+
+    mockMvc
+        .perform(
+            post(PATH + "/" + sessionId + "/extension")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"extensionMinute\":5}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    verify(focusFacade).extendSession(command);
+  }
+
+  @Test
+  @DisplayName("양수가 아닌 연장 시간은 400 INVALID_REQUEST로 거부한다")
+  void rejectsNonPositiveExtensionMinute() throws Exception {
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+
+    mockMvc
+        .perform(
+            post(PATH + "/session_01J9ABCDEF/extension")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"extensionMinute\":0}"))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
     verifyNoInteractions(focusFacade);

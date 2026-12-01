@@ -4,6 +4,7 @@ import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.common.response.CommonResponse;
 import com.tomo.focus.controller.docs.FocusApiDocs;
+import com.tomo.focus.dto.request.FocusSessionExtensionRequest;
 import com.tomo.focus.dto.request.FocusSessionStartRequest;
 import com.tomo.focus.dto.request.FocusSessionStatusUpdateRequest;
 import com.tomo.focus.dto.request.FocusSessionTodoLinkRequest;
@@ -12,12 +13,15 @@ import com.tomo.focus.dto.response.FocusSessionStatusUpdateResponse;
 import com.tomo.focus.dto.response.FocusSessionTodoLinkResponse;
 import com.tomo.focus.service.FocusFacade;
 import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
+import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,6 +34,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/focus-sessions")
 public class FocusController implements FocusApiDocs {
+  private static final Logger LOG = LoggerFactory.getLogger(FocusController.class);
+
   private final FocusFacade focusFacade;
 
   /**
@@ -41,6 +47,15 @@ public class FocusController implements FocusApiDocs {
     this.focusFacade = focusFacade;
   }
 
+  /**
+   * 인증된 사용자의 집중 세션을 시작한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param requestBody 집중 세션 설정
+   * @param request HTTP 요청
+   * @return 생성된 집중 세션 ID와 요청 메타데이터
+   * @throws BusinessException 요청 본문이 없거나 입력값이 유효하지 않은 경우
+   */
   @Override
   @PostMapping
   public CommonResponse<FocusSessionStartResponse> startFocusSession(
@@ -51,9 +66,20 @@ public class FocusController implements FocusApiDocs {
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
     FocusSessionResult result = focusFacade.startSession(requestBody.toCommand(userId));
+    LOG.debug("집중 세션 시작 완료");
     return CommonResponse.success(FocusSessionStartResponse.from(result), request.getRequestId());
   }
 
+  /**
+   * 집중 세션에 To-do를 연결한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @param requestBody 연결할 To-do ID
+   * @param request HTTP 요청
+   * @return To-do 연결 후 집중 세션 정보와 요청 메타데이터
+   * @throws BusinessException 요청 본문이 없거나 세션·To-do 연결이 유효하지 않은 경우
+   */
   @Override
   @PatchMapping("/{sessionId}/todo")
   public CommonResponse<FocusSessionTodoLinkResponse> linkFocusSessionTodo(
@@ -67,10 +93,21 @@ public class FocusController implements FocusApiDocs {
     LinkFocusSessionTodoCommand command =
         new LinkFocusSessionTodoCommand(userId, sessionId, requestBody.todoId());
     FocusSessionTodoLinkResult result = focusFacade.linkTodo(command);
+    LOG.debug("집중 세션 To-do 연결 완료");
     return CommonResponse.success(
         FocusSessionTodoLinkResponse.from(result), request.getRequestId());
   }
 
+  /**
+   * 집중 세션의 상태를 요청된 동작으로 변경한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @param requestBody 상태 변경 동작
+   * @param request HTTP 요청
+   * @return 변경된 상태와 서버 기준 타이머 정보
+   * @throws BusinessException 요청 본문이 없거나 상태 변경 요청이 유효하지 않은 경우
+   */
   @Override
   @PatchMapping("/{sessionId}/status")
   public CommonResponse<FocusSessionStatusUpdateResponse> updateFocusSessionStatus(
@@ -84,7 +121,34 @@ public class FocusController implements FocusApiDocs {
     FocusSessionStatusChangeResult result =
         focusFacade.changeStatus(
             new ChangeFocusSessionStatusCommand(userId, sessionId, requestBody.action()));
+    LOG.debug("집중 세션 상태 변경 완료");
     return CommonResponse.success(
         FocusSessionStatusUpdateResponse.from(result), request.getRequestId());
+  }
+
+  /**
+   * 집중 세션의 마지막 기본 회차 집중시간을 연장한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @param requestBody 연장 시간 요청
+   * @param request HTTP 요청
+   * @return 성공 여부와 요청 메타데이터
+   * @throws BusinessException 요청 본문이 없거나 연장 요청이 유효하지 않은 경우
+   */
+  @Override
+  @PostMapping("/{sessionId}/extension")
+  public CommonResponse<Void> extendFocusSession(
+      @AuthenticationPrincipal String userId,
+      @PathVariable String sessionId,
+      @Valid @RequestBody(required = false) FocusSessionExtensionRequest requestBody,
+      HttpServletRequest request) {
+    if (requestBody == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    focusFacade.extendSession(
+        new ExtendFocusSessionCommand(userId, sessionId, requestBody.extensionMinute()));
+    LOG.debug("집중 세션 시간 연장 완료");
+    return CommonResponse.successWithoutData(request.getRequestId());
   }
 }

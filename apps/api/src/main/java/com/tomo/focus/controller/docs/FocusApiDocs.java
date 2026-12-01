@@ -3,6 +3,7 @@ package com.tomo.focus.controller.docs;
 import com.tomo.common.openapi.OpenApiConfig;
 import com.tomo.common.response.CommonResponse;
 import com.tomo.common.response.ErrorResponse;
+import com.tomo.focus.dto.request.FocusSessionExtensionRequest;
 import com.tomo.focus.dto.request.FocusSessionStartRequest;
 import com.tomo.focus.dto.request.FocusSessionStatusUpdateRequest;
 import com.tomo.focus.dto.request.FocusSessionTodoLinkRequest;
@@ -559,7 +560,8 @@ public interface FocusApiDocs {
 
           ### 요청 방법
           - `PATCH /api/v1/focus-sessions/{sessionId}/status`
-          - Bearer 인증이 설정된 `Authorization` 헤더와 `Content-Type: application/json`이 필요합니다.
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - `Content-Type: application/json`
           - 사용자 ID는 인증된 Access Token에서 확인합니다.
           - Query Parameter는 없습니다.
 
@@ -795,5 +797,128 @@ public interface FocusApiDocs {
       @Parameter(description = "집중 세션 ID", example = "session_01J9ABCDEF", required = true)
           String sessionId,
       @Valid FocusSessionStatusUpdateRequest requestBody,
+      @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 마지막 기본 회차의 집중시간을 연장한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @param requestBody 연장 시간
+   * @param request HTTP 요청
+   * @return 성공 여부와 요청 메타데이터
+   */
+  @Operation(
+      summary = "집중 세션 시간 연장",
+      description =
+          """
+          `AWAITING_EXTENSION` 상태인 마지막 기본 회차의 집중시간을 연장하고 `FOCUSING`으로 전환합니다.
+
+          ### 요청 방법
+          - `POST /api/v1/focus-sessions/{sessionId}/extension`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - `Content-Type: application/json`
+
+          ### 요청 및 처리 기준
+          - `extensionMinute`은 필수 양의 정수입니다.
+          - 기존 마지막 회차의 계획 집중시간에 연장 시간을 더하고 새로운 `FOCUS` 시간 구간을 시작합니다.
+          - 기본 집중 완료 시각은 유지하며, 연장 집중 종료 후에는 휴식 없이 다시 `AWAITING_EXTENSION` 상태가 됩니다.
+          - 상태·복구 기한 검증은 사용자 행 → 세션 행 잠금 순서로 처리합니다. 마지막 접속으로부터 300초 이상 경과한 세션은 연장할 수 없습니다.
+          - 상태와 회차 변경, 접속 시각, 이벤트 버전 및 Transactional Outbox를 같은 트랜잭션에 저장합니다. Redis 동기화는 Outbox로 재시도합니다.
+          - 응답은 `success`, `meta.requestId`, `meta.timestamp`를 반환하며 `data`는 생략합니다.
+
+          ### 오류 응답
+          - `400 INVALID_REQUEST`: 요청 본문 또는 연장 시간이 유효하지 않은 경우
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 유효하지 않은 경우
+          - `403 FOCUS_SESSION_EXTEND_FORBIDDEN`: 세션을 연장할 권한이 없는 경우
+          - `404 FOCUS_SESSION_NOT_FOUND`: 세션이 존재하지 않는 경우
+          - `409 FOCUS_SESSION_EXTENSION_CONFLICT`: 연장 대기 상태가 아니거나 복구 기한이 만료된 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH),
+      requestBody =
+          @RequestBody(
+              description = "집중 세션 연장 시간",
+              required = true,
+              content =
+                  @Content(
+                      mediaType = MediaType.APPLICATION_JSON_VALUE,
+                      schema = @Schema(implementation = FocusSessionExtensionRequest.class),
+                      examples =
+                          @ExampleObject(
+                              name = "집중 세션 5분 연장",
+                              value =
+                                  """
+                                  { "extensionMinute": 5 }
+                                  """))))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "집중 세션 시간 연장 성공",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples =
+                    @ExampleObject(
+                        name = "집중 세션 시간 연장 성공",
+                        value =
+                            """
+                            {
+                              "success": true,
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T10:00:00+09:00"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "400",
+        description = "요청 또는 연장 시간이 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token이 없거나 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "세션을 연장할 권한이 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class))),
+    @ApiResponse(
+        responseCode = "404",
+        description = "집중 세션이 존재하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class))),
+    @ApiResponse(
+        responseCode = "409",
+        description = "현재 상태에서 연장할 수 없거나 복구 기한이 만료됨",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 처리 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class)))
+  })
+  CommonResponse<Void> extendFocusSession(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "집중 세션 ID", example = "session_01J9ABCDEF", required = true)
+          String sessionId,
+      @Valid FocusSessionExtensionRequest requestBody,
       @Parameter(hidden = true) HttpServletRequest request);
 }

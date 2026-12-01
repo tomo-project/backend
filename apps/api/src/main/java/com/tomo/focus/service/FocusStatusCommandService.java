@@ -13,6 +13,7 @@ import com.tomo.focus.repository.FocusIntervalRepository;
 import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
+import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionStatusChangeOutcome;
 import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
 import com.tomo.user.repository.UserRepository;
@@ -156,6 +157,70 @@ public class FocusStatusCommandService {
             timer.remainingSeconds(),
             timer.phaseEndsAt() == null ? null : toUtcOffset(timer.phaseEndsAt())),
         false);
+  }
+
+  /**
+   * 마지막 기본 회차의 집중시간을 연장하고 새 집중 구간을 시작한다.
+   *
+   * @param command 사용자, 세션 및 연장 시간
+   * @return 복구 기한 만료로 연장을 거부했으면 true
+   * @throws BusinessException 요청·소유권·상태 또는 저장 가능한 시간 범위가 유효하지 않은 경우
+   * @throws IllegalStateException 연장 대기 회차의 저장된 시간 구간이 올바르지 않은 경우
+   */
+  @Transactional
+  public boolean extendSession(ExtendFocusSessionCommand command) {
+    validateExtension(command);
+    int extensionSeconds = toExtensionSeconds(command.extensionMinute());
+    if (!userFocusSessionLockService.lockUser(command.userId())) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_EXTEND_FORBIDDEN);
+    }
+
+    FocusSession session =
+        focusSessionRepository
+            .findByIdForUpdate(command.sessionId())
+            .orElseThrow(() -> new BusinessException(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
+    if (!session.getUserId().equals(command.userId())) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_EXTEND_FORBIDDEN);
+    }
+
+    LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MILLIS);
+    if (!now.isBefore(session.getLastSeenAt().plusSeconds(300))) {
+      FocusSessionTimeline expiredTimeline = loadTimeline(session);
+      finalizeExpiredSession(session, expiredTimeline.rounds(), expiredTimeline.intervals(), now);
+      return true;
+    }
+    if (session.getStatus() != FocusSessionStatus.AWAITING_EXTENSION) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_EXTENSION_CONFLICT);
+    }
+
+    FocusSessionTimeline timeline = loadTimeline(session);
+    FocusRound round = currentRound(timeline.rounds());
+    if (round.getRoundNo() != session.getRepeatCount()
+        || round.getFocusCompletedAt() == null
+        || round.getEndedAt() == null
+        || hasOpenInterval(timeline.intervals())) {
+      throw new IllegalStateException("연장 대기 중인 마지막 회차의 시간 구간이 올바르지 않습니다.");
+    }
+
+    int extendedFocusSeconds =
+        addExtensionSeconds(round.getPlannedFocusSeconds(), extensionSeconds);
+    int updated =
+        focusRoundRepository.extendCompletedFocus(
+            round.getId(), round.getPlannedFocusSeconds(), extendedFocusSeconds);
+    if (updated != 1) {
+      throw new IllegalStateException("집중 세션 회차의 연장 시간을 갱신하지 못했습니다.");
+    }
+    replaceRound(round, timeline.rounds());
+    session = updateStatus(session, FocusSessionStatus.FOCUSING, now);
+    FocusRound extendedRound = currentRound(timeline.rounds());
+    timeline
+        .intervals()
+        .add(
+            focusIntervalRepository.saveAndFlush(
+                new FocusInterval(extendedRound.getId(), FocusIntervalKind.FOCUS, now)));
+    session = recordSuccessfulContact(session, now);
+    outboxPublisher.publish(session, now);
+    return false;
   }
 
   private FocusSessionTimeline loadTimeline(FocusSession session) {
@@ -515,6 +580,35 @@ public class FocusStatusCommandService {
         || command.sessionId() == null
         || command.sessionId().isBlank()
         || command.action() == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  private static void validateExtension(ExtendFocusSessionCommand command) {
+    if (command == null
+        || command.userId() == null
+        || command.userId().isBlank()
+        || command.sessionId() == null
+        || command.sessionId().isBlank()
+        || command.extensionMinute() == null
+        || command.extensionMinute() <= 0
+        || command.extensionMinute() > 35_791_394) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  private static int toExtensionSeconds(int extensionMinute) {
+    try {
+      return Math.multiplyExact(extensionMinute, 60);
+    } catch (ArithmeticException exception) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  private static int addExtensionSeconds(int plannedFocusSeconds, int extensionSeconds) {
+    try {
+      return Math.addExact(plannedFocusSeconds, extensionSeconds);
+    } catch (ArithmeticException exception) {
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
   }
