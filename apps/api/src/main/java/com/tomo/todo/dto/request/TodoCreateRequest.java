@@ -14,7 +14,7 @@ import org.hibernate.validator.constraints.CodePointLength;
  * To-do 생성 요청 DTO.
  *
  * @param title To-do 제목
- * @param category 공부 카테고리
+ * @param name 공부 카테고리 이름
  * @param priority 우선순위
  * @param dueDate 마감일
  * @param estimatedMinutes 예상 학습시간(분)
@@ -30,12 +30,12 @@ public record TodoCreateRequest(
         @CodePointLength(max = 200)
         String title,
     @Schema(
-            description = "공부 카테고리 (앞뒤 공백 불가, 1~100자)",
+            description = "공부 카테고리 이름 (앞뒤 공백 불가, 1~100자)",
             example = "전공",
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
         @CodePointLength(max = 100)
-        String category,
+        String name,
     @Schema(
             description = "우선순위 (HIGH, MEDIUM, LOW)",
             example = "HIGH",
@@ -69,6 +69,6 @@ public record TodoCreateRequest(
    */
   public CreateTodoCommand toCommand(String userId) {
     return new CreateTodoCommand(
-        userId, title, category, priority, dueDate, estimatedMinutes, reminderAt);
+        userId, title, name, priority, dueDate, estimatedMinutes, reminderAt);
   }
 }

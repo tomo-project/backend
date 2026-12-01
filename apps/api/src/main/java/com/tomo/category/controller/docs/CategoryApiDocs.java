@@ -46,9 +46,9 @@ public interface CategoryApiDocs {
           - Path, Query 입력값은 없습니다.
 
           ### 요청 필드 및 검증 규칙
-          - `categoryName`: 생성할 공부 카테고리 이름으로 필수값이며 빈 문자열·공백만 있는 문자열·앞뒤 공백(줄 바꿈 없는 공백 포함)을 허용하지 않고 유니코드 코드 포인트 기준 1~100자여야 합니다.
-          - 요청 본문이 없거나 `categoryName`이 유효성 검증 조건을 충족하지 않으면 `400 INVALID_CATEGORY_NAME`을 반환합니다.
-          - 동일 사용자 내에서 같은 이름(`categoryName`)의 카테고리가 이미 존재하면 `409 CATEGORY_ALREADY_EXISTS`를 반환합니다.
+          - `name`: 생성할 공부 카테고리 이름으로 필수값이며 빈 문자열·공백만 있는 문자열·앞뒤 공백(줄 바꿈 없는 공백 포함)을 허용하지 않고 유니코드 코드 포인트 기준 1~100자여야 합니다.
+          - 요청 본문이 없거나 `name`이 유효성 검증 조건을 충족하지 않으면 `400 INVALID_CATEGORY_NAME`을 반환합니다.
+          - 동일 사용자 내에서 같은 이름(`name`)의 카테고리가 이미 존재하면 `409 CATEGORY_ALREADY_EXISTS`를 반환합니다.
 
           ### 생성 및 저장 기준
           - 카테고리는 인증된 사용자 소유(`users_id`)로 생성됩니다.
@@ -60,7 +60,7 @@ public interface CategoryApiDocs {
           - 생성 후 카테고리 식별자(`categoryId`)가 필요한 경우 카테고리 목록 조회(`GET /api/v1/category`)를 호출해 갱신할 수 있습니다.
 
           ### 오류 응답
-          - `400 INVALID_CATEGORY_NAME`: 요청 본문 누락, `categoryName` 누락·공백·앞뒤 공백 포함 또는 100자 초과
+          - `400 INVALID_CATEGORY_NAME`: 요청 본문 누락, `name` 누락·공백·앞뒤 공백 포함 또는 100자 초과
           - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
           - `403 CATEGORY_CREATE_FORBIDDEN`: 카테고리를 생성할 권한이 없는 경우
           - `409 CATEGORY_ALREADY_EXISTS`: 동일한 이름의 카테고리가 이미 존재하는 경우
@@ -82,7 +82,7 @@ public interface CategoryApiDocs {
                               value =
                                   """
                                   {
-                                    "categoryName": "전공"
+                                    "name": "전공"
                                   }
                                   """))))
   @ApiResponses({
@@ -271,8 +271,8 @@ public interface CategoryApiDocs {
           - 등록된 카테고리가 없는 경우 빈 배열(`"category": []`)을 반환합니다.
 
           ### 성공 응답 및 프론트 연동
-          - HTTP 200 응답의 `data.category` 배열에 각 카테고리의 `categoryId`(카테고리 ID)와 `categoryName`(공부 카테고리 이름)이 포함됩니다.
-          - 조회된 `categoryId`는 카테고리 수정·삭제 요청의 경로 변수로 사용하고, `categoryName`은 To-do 생성·수정 시 `category` 필드 값으로 사용합니다.
+          - HTTP 200 응답의 `data.category` 배열에 각 카테고리의 `categoryId`(카테고리 ID)와 `name`(공부 카테고리 이름)이 포함됩니다.
+          - 조회된 `categoryId`는 카테고리 수정·삭제 요청의 경로 변수로 사용하고, `name`은 To-do 생성·수정 시 `name` 필드 값으로 사용합니다.
 
           ### 오류 응답
           - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
@@ -298,7 +298,7 @@ public interface CategoryApiDocs {
                                 "category": [
                                   {
                                     "categoryId": 1,
-                                    "categoryName": "전공"
+                                    "name": "전공"
                                   }
                                 ]
                               },
@@ -406,21 +406,21 @@ public interface CategoryApiDocs {
 
           ### 요청 필드 및 검증 규칙
           - `categoryId` (Path): 수정할 카테고리 ID로 `1` 이상의 양의 정수여야 합니다.
-          - `categoryName` (Body): 변경할 공부 카테고리 이름으로 필수값이며 빈 문자열·공백만 있는 문자열·앞뒤 공백(줄 바꿈 없는 공백 포함)을 허용하지 않고 유니코드 코드 포인트 기준 1~100자여야 합니다.
-          - `categoryId`가 올바르지 않거나 요청 본문 누락·`categoryName` 검증 조건 실패 시 `400 INVALID_REQUEST`를 반환합니다.
+          - `name` (Body): 변경할 공부 카테고리 이름으로 필수값이며 빈 문자열·공백만 있는 문자열·앞뒤 공백(줄 바꿈 없는 공백 포함)을 허용하지 않고 유니코드 코드 포인트 기준 1~100자여야 합니다.
+          - `categoryId`가 올바르지 않거나 요청 본문 누락·`name` 검증 조건 실패 시 `400 INVALID_REQUEST`를 반환합니다.
 
           ### 권한 검증 및 수정 규칙
           - 대상 카테고리가 존재하지 않으면 `404 CATEGORY_NOT_FOUND`를 반환합니다.
           - 다른 사용자가 등록한 카테고리는 수정할 수 없으며 `403 CATEGORY_UPDATE_FORBIDDEN`을 반환합니다.
           - 기존 이름과 동일하거나 동일 사용자 내에 이미 존재하는 이름으로 변경하려 하면 `409 CATEGORY_ALREADY_EXISTS`를 반환합니다.
           - 수정 시각(`updated_at`)은 서버 UTC 시각 기준으로 갱신되며, 동일 카테고리에 대한 동시 수정 경합이 감지되면 `409 CATEGORY_UPDATE_CONFLICT`로 차단합니다.
-          - 카테고리 이름이 수정되면 해당 카테고리 이름을 참조하던 사용자의 삭제되지 않은 To-do들의 카테고리 이름(`category_nm`)도 새 이름으로 함께 변경됩니다.
+          - 카테고리 이름이 수정되면 해당 카테고리 이름을 참조하던 사용자의 삭제되지 않은 To-do들의 카테고리 이름(`name`)도 새 이름으로 함께 변경됩니다.
 
           ### 성공 응답 및 프론트 연동
           - HTTP 200 응답으로 `data` 필드 없이 `success: true`와 `meta`(`requestId`, `timestamp`)만 반환합니다.
 
           ### 오류 응답
-          - `400 INVALID_REQUEST`: `categoryId` 형식 오류·양의 정수 아님, 요청 본문 누락 또는 `categoryName` 유효성 검증 실패
+          - `400 INVALID_REQUEST`: `categoryId` 형식 오류·양의 정수 아님, 요청 본문 누락 또는 `name` 유효성 검증 실패
           - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
           - `403 CATEGORY_UPDATE_FORBIDDEN`: 다른 사용자가 등록한 카테고리를 수정하려 한 경우
           - `404 CATEGORY_NOT_FOUND`: 요청한 카테고리가 존재하지 않는 경우
@@ -443,7 +443,7 @@ public interface CategoryApiDocs {
                               value =
                                   """
                                   {
-                                    "categoryName": "교양"
+                                    "name": "교양"
                                   }
                                   """))))
   @ApiResponses({
@@ -656,7 +656,7 @@ public interface CategoryApiDocs {
           - 대상 카테고리가 존재하지 않으면 `404 CATEGORY_NOT_FOUND`를 반환합니다.
           - 다른 사용자가 등록한 카테고리는 삭제할 수 없으며 `403 CATEGORY_DELETE_FORBIDDEN`을 반환합니다.
           - 동일한 카테고리에 대한 동시 삭제 요청으로 이미 삭제된 상태가 감지되면 `409 CATEGORY_DELETE_CONFLICT`를 반환합니다.
-          - 카테고리가 삭제되면 해당 카테고리를 참조하던 사용자의 삭제되지 않은 To-do들의 카테고리 이름(`category_nm`)은 빈 문자열(`""`)로 초기화되어 조회 시 빈 문자열로 반환됩니다.
+          - 카테고리가 삭제되면 해당 카테고리를 참조하던 사용자의 삭제되지 않은 To-do들의 카테고리 이름(`name`)은 빈 문자열(`""`)로 초기화되어 조회 시 빈 문자열로 반환됩니다.
 
           ### 성공 응답 및 프론트 연동
           - HTTP 200 응답으로 `data` 필드 없이 `success: true`와 `meta`(`requestId`, `timestamp`)만 반환합니다.

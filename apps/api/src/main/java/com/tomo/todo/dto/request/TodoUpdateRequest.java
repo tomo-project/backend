@@ -26,11 +26,11 @@ public class TodoUpdateRequest {
   private String title;
 
   @Schema(
-      description = "카테고리 (선택, 앞뒤 공백 불가, 1~100자)",
+      description = "카테고리 이름 (선택, 앞뒤 공백 불가, 1~100자)",
       example = "전공",
       requiredMode = Schema.RequiredMode.NOT_REQUIRED)
   @CodePointLength(min = 1, max = 100)
-  private String category;
+  private String name;
 
   @Schema(
       description = "우선순위 (선택, HIGH, MEDIUM, LOW)",
@@ -77,11 +77,11 @@ public class TodoUpdateRequest {
   /**
    * 카테고리 값을 설정하고 요청 필드로 표시한다.
    *
-   * @param category 변경할 카테고리
+   * @param name 변경할 카테고리 이름
    */
-  @JsonSetter(value = "category", nulls = Nulls.SET)
-  public void setCategory(String category) {
-    this.category = category;
+  @JsonSetter(value = "name", nulls = Nulls.SET)
+  public void setName(String name) {
+    this.name = name;
     providedFields.add(UpdateTodoCommand.Field.CATEGORY);
   }
 
@@ -141,7 +141,7 @@ public class TodoUpdateRequest {
         userId,
         todoId,
         title,
-        category,
+        name,
         priority,
         dueDate,
         estimatedMinutes,

@@ -80,15 +80,15 @@ class TodoControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    {
-                      "title": "자료구조 2장 학습",
-                      "category": "전공",
-                      "priority": "HIGH",
-                      "dueDate": "2026-10-06",
-                      "estimatedMinutes": 60,
-                      "reminderAt": "2026-10-06T18:00:00+09:00"
-                    }
-                    """));
+                                                {
+                                                  "title": "자료구조 2장 학습",
+                                                  "name": "전공",
+                                                  "priority": "HIGH",
+                                                  "dueDate": "2026-10-06",
+                                                  "estimatedMinutes": 60,
+                                                  "reminderAt": "2026-10-06T18:00:00+09:00"
+                                                }
+                                                """));
 
     // then
     result
@@ -126,14 +126,14 @@ class TodoControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    {
-                      "title": "자료구조 2장 학습",
-                      "category": "전공",
-                      "priority": "HIGH",
-                      "dueDate": "2026-10-06",
-                      "estimatedMinutes": 60
-                    }
-                    """));
+                                                {
+                                                  "title": "자료구조 2장 학습",
+                                                  "name": "전공",
+                                                  "priority": "HIGH",
+                                                  "dueDate": "2026-10-06",
+                                                  "estimatedMinutes": 60
+                                                }
+                                                """));
 
     // then
     result
@@ -191,14 +191,14 @@ class TodoControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    {
-                      "title": "  ",
-                      "category": "전공",
-                      "priority": "HIGH",
-                      "dueDate": "2026-10-06",
-                      "estimatedMinutes": 60
-                    }
-                    """));
+                                                {
+                                                  "title": "  ",
+                                                  "name": "전공",
+                                                  "priority": "HIGH",
+                                                  "dueDate": "2026-10-06",
+                                                  "estimatedMinutes": 60
+                                                }
+                                                """));
 
     // then
     result
@@ -219,14 +219,14 @@ class TodoControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    {
-                      "title": "자료구조 2장 학습",
-                      "category": "전공",
-                      "priority": "HIGH",
-                      "dueDate": "2026-10-06",
-                      "estimatedMinutes": 60
-                    }
-                    """));
+                                                {
+                                                  "title": "자료구조 2장 학습",
+                                                  "name": "전공",
+                                                  "priority": "HIGH",
+                                                  "dueDate": "2026-10-06",
+                                                  "estimatedMinutes": 60
+                                                }
+                                                """));
 
     // then
     result
@@ -257,14 +257,14 @@ class TodoControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    {
-                      "title": "자료구조 2장 학습",
-                      "category": "전공",
-                      "priority": "HIGH",
-                      "dueDate": "2026-10-06",
-                      "estimatedMinutes": 60
-                    }
-                    """));
+                                                {
+                                                  "title": "자료구조 2장 학습",
+                                                  "name": "전공",
+                                                  "priority": "HIGH",
+                                                  "dueDate": "2026-10-06",
+                                                  "estimatedMinutes": 60
+                                                }
+                                                """));
 
     // then
     result
@@ -321,7 +321,7 @@ class TodoControllerTest {
         .andExpect(jsonPath("$.success").value(true))
         .andExpect(jsonPath("$.data.todo[0].todoId").value(1))
         .andExpect(jsonPath("$.data.todo[0].title").value("자료구조 2장 학습"))
-        .andExpect(jsonPath("$.data.todo[0].category").value("전공"))
+        .andExpect(jsonPath("$.data.todo[0].name").value("전공"))
         .andExpect(jsonPath("$.data.todo[0].priority").value("HIGH"))
         .andExpect(jsonPath("$.data.todo[0].dueDate").value("2026-10-06"))
         .andExpect(jsonPath("$.data.todo[0].completed").value(false))
@@ -383,7 +383,7 @@ class TodoControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.success").value(true))
         .andExpect(jsonPath("$.data.title").value("자료구조 2장 학습"))
-        .andExpect(jsonPath("$.data.category").value("전공"))
+        .andExpect(jsonPath("$.data.name").value("전공"))
         .andExpect(jsonPath("$.data.priority").value("HIGH"))
         .andExpect(jsonPath("$.data.estimatedMinutes").value(60))
         .andExpect(jsonPath("$.data.dueDate").value("2026-10-06"))
@@ -486,15 +486,15 @@ class TodoControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    {
-                      "title": "자료구조 3장 학습",
-                      "category": "전공",
-                      "priority": "MEDIUM",
-                      "dueDate": "2026-10-07",
-                      "estimatedMinutes": 90,
-                      "reminderAt": "2026-10-07T18:00:00+09:00"
-                    }
-                    """));
+                                                {
+                                                  "title": "자료구조 3장 학습",
+                                                  "name": "전공",
+                                                  "priority": "MEDIUM",
+                                                  "dueDate": "2026-10-07",
+                                                  "estimatedMinutes": 90,
+                                                  "reminderAt": "2026-10-07T18:00:00+09:00"
+                                                }
+                                                """));
 
     // then
     result

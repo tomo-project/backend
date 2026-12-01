@@ -8,7 +8,7 @@ import jakarta.validation.constraints.Size;
 /**
  * 카테고리 생성 요청 DTO.
  *
- * @param categoryName 생성할 공부 카테고리 이름
+ * @param name 생성할 공부 카테고리 이름
  */
 @Schema(description = "카테고리 생성 요청")
 public record CategoryCreateRequest(
@@ -18,7 +18,7 @@ public record CategoryCreateRequest(
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
         @Size(max = 100)
-        String categoryName) {
+        String name) {
 
   /**
    * 요청 DTO를 카테고리 생성 Command로 변환한다.
@@ -27,6 +27,6 @@ public record CategoryCreateRequest(
    * @return 카테고리 생성 Command
    */
   public CreateCategoryCommand toCommand(String userId) {
-    return new CreateCategoryCommand(userId, categoryName);
+    return new CreateCategoryCommand(userId, name);
   }
 }

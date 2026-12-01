@@ -8,7 +8,7 @@ import jakarta.validation.constraints.Size;
 /**
  * 카테고리 수정 요청 DTO.
  *
- * @param categoryName 변경할 공부 카테고리 이름
+ * @param name 변경할 공부 카테고리 이름
  */
 @Schema(description = "카테고리 수정 요청")
 public record CategoryUpdateRequest(
@@ -18,7 +18,7 @@ public record CategoryUpdateRequest(
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
         @Size(max = 100)
-        String categoryName) {
+        String name) {
 
   /**
    * 요청 DTO를 카테고리 수정 Command로 변환한다.
@@ -28,6 +28,6 @@ public record CategoryUpdateRequest(
    * @return 카테고리 수정 Command
    */
   public UpdateCategoryCommand toCommand(String userId, Long categoryId) {
-    return new UpdateCategoryCommand(userId, categoryId, categoryName);
+    return new UpdateCategoryCommand(userId, categoryId, name);
   }
 }

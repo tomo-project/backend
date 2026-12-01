@@ -6,6 +6,7 @@ import com.tomo.todo.entity.Todo;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
+import com.tomo.todo.service.model.TodoFocusAccess;
 import com.tomo.todo.service.model.TodoListItemResult;
 import com.tomo.todo.service.model.TodoListResult;
 import com.tomo.todo.service.model.TodoListStatus;
@@ -24,7 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** To-do를 조회한다. */
 @Service
-public class TodoQueryService {
+public class TodoQueryService implements TodoFocusQueryService {
   private static final Logger LOG = LoggerFactory.getLogger(TodoQueryService.class);
 
   /** 기본 페이지 번호. */
@@ -48,6 +49,23 @@ public class TodoQueryService {
   public TodoQueryService(TodoRepository todoRepository, TodoAccessService todoAccessService) {
     this.todoRepository = todoRepository;
     this.todoAccessService = todoAccessService;
+  }
+
+  /**
+   * 집중 세션에 연결할 To-do의 존재와 소유권을 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 연결할 To-do ID
+   * @return To-do 접근 결과
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public TodoFocusAccess getTodoFocusAccess(String userId, Long todoId) {
+    Todo todo = todoRepository.findByIdAndDeletedAtIsNull(todoId).orElse(null);
+    if (todo == null) {
+      return TodoFocusAccess.NOT_FOUND;
+    }
+    return userId.equals(todo.getUserId()) ? TodoFocusAccess.AVAILABLE : TodoFocusAccess.FORBIDDEN;
   }
 
   /**

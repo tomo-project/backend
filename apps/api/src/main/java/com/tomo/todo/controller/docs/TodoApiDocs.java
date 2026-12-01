@@ -53,7 +53,7 @@ public interface TodoApiDocs {
 
           ### 요청 필드 및 검증 규칙
           - `title`: To-do 제목으로 필수값이며 빈 문자열·공백만 있는 문자열·앞뒤 공백(줄 바꿈 없는 공백 포함)을 허용하지 않고 유니코드 코드 포인트 기준 1~200자여야 합니다.
-          - `category`: 공부 카테고리 이름으로 필수값이며 앞뒤 공백 없이 1~100자여야 하고, 현재 인증된 사용자에게 실제로 등록된 카테고리여야 합니다.
+          - `name`: 공부 카테고리 이름으로 필수값이며 앞뒤 공백 없이 1~100자여야 하고, 현재 인증된 사용자에게 실제로 등록된 카테고리여야 합니다.
           - `priority`: 우선순위로 필수값이며 `HIGH`, `MEDIUM`, `LOW` 중 하나여야 합니다.
           - `dueDate`: 마감일로 필수값이며 ISO 8601 날짜 형식(`YYYY-MM-DD`)을 사용합니다.
           - `estimatedMinutes`: 예상 학습시간(분)으로 필수값이며 `1` 이상의 양의 정수여야 합니다.
@@ -90,7 +90,7 @@ public interface TodoApiDocs {
                                   """
                                   {
                                     "title": "자료구조 2장 학습",
-                                    "category": "전공",
+                                    "name": "전공",
                                     "priority": "HIGH",
                                     "dueDate": "2026-10-06",
                                     "estimatedMinutes": 60,
@@ -276,7 +276,7 @@ public interface TodoApiDocs {
                                   {
                                     "todoId": 1,
                                     "title": "자료구조 2장 학습",
-                                    "category": "전공",
+                                    "name": "전공",
                                     "priority": "HIGH",
                                     "dueDate": "2026-10-06",
                                     "completed": false,
@@ -407,7 +407,7 @@ public interface TodoApiDocs {
           - 다른 사용자가 등록한 To-do는 조회할 수 없으며 `403 TODO_VIEW_FORBIDDEN`을 반환합니다.
 
           ### 성공 응답 및 프론트 연동
-          - HTTP 200 응답의 `data`에 `title`, `category`, `priority`, `estimatedMinutes`, `dueDate`, `reminderAt`, `completed` 필드가 반환됩니다.
+          - HTTP 200 응답의 `data`에 `title`, `name`, `priority`, `estimatedMinutes`, `dueDate`, `reminderAt`, `completed` 필드가 반환됩니다.
           - `completed`는 완료 시각(`completed_at`) 존재 여부에 따라 완료 시 `true`, 미완료 시 `false`로 반환됩니다.
           - `reminderAt`은 ISO 8601 `date-time` 형식으로 반환되며 알림이 설정되지 않은 경우 `null`입니다.
 
@@ -435,7 +435,7 @@ public interface TodoApiDocs {
                               "success": true,
                               "data": {
                                 "title": "자료구조 2장 학습",
-                                "category": "전공",
+                                "name": "전공",
                                 "priority": "HIGH",
                                 "estimatedMinutes": 60,
                                 "dueDate": "2026-10-06",
@@ -594,7 +594,7 @@ public interface TodoApiDocs {
           ### 요청 필드 및 검증 규칙
           - `todoId` (Path): 수정할 To-do ID로 `1` 이상의 양의 정수여야 합니다.
           - `title` (Body): 변경할 To-do 제목으로 선택 항목이며, 전달 시 null이 아니어야 하고 앞뒤 공백(줄 바꿈 없는 공백 포함) 없이 유니코드 코드 포인트 기준 1~200자여야 합니다.
-          - `category` (Body): 변경할 공부 카테고리 이름으로 선택 항목이며, 전달 시 null이 아니어야 하고 앞뒤 공백 없이 1~100자이며 현재 인증된 사용자에게 등록된 카테고리여야 합니다.
+          - `name` (Body): 변경할 공부 카테고리 이름으로 선택 항목이며, 전달 시 null이 아니어야 하고 앞뒤 공백 없이 1~100자이며 현재 인증된 사용자에게 등록된 카테고리여야 합니다.
           - `priority` (Body): 변경할 우선순위로 선택 항목이며, 전달 시 null이 아니어야 하고 `HIGH`, `MEDIUM`, `LOW` 중 하나여야 합니다.
           - `dueDate` (Body): 변경할 마감일로 선택 항목이며, 전달 시 null이 아니어야 하고 ISO 8601 날짜 형식(`YYYY-MM-DD`)을 사용합니다.
           - `estimatedMinutes` (Body): 변경할 예상 학습시간(분)으로 선택 항목이며, 전달 시 null이 아니어야 하고 `1` 이상의 양의 정수여야 합니다.
@@ -634,7 +634,7 @@ public interface TodoApiDocs {
                                   """
                                   {
                                     "title": "자료구조 3장 학습",
-                                    "category": "전공",
+                                    "name": "전공",
                                     "priority": "MEDIUM",
                                     "dueDate": "2026-10-07",
                                     "estimatedMinutes": 90,

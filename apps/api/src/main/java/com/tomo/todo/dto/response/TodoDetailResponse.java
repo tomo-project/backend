@@ -11,7 +11,7 @@ import java.time.OffsetDateTime;
  * To-do 상세 조회 응답.
  *
  * @param title 제목
- * @param category 공부 카테고리
+ * @param name 공부 카테고리 이름
  * @param priority 우선순위
  * @param estimatedMinutes 예상시간
  * @param dueDate 마감일
@@ -23,8 +23,8 @@ import java.time.OffsetDateTime;
 public record TodoDetailResponse(
     @Schema(description = "제목", example = "자료구조 2장 학습", requiredMode = Schema.RequiredMode.REQUIRED)
         String title,
-    @Schema(description = "공부 카테고리", example = "전공", requiredMode = Schema.RequiredMode.REQUIRED)
-        String category,
+    @Schema(description = "공부 카테고리 이름", example = "전공", requiredMode = Schema.RequiredMode.REQUIRED)
+        String name,
     @Schema(description = "우선순위", example = "HIGH", requiredMode = Schema.RequiredMode.REQUIRED)
         TodoPriority priority,
     @Schema(description = "예상시간", example = "60", requiredMode = Schema.RequiredMode.REQUIRED)

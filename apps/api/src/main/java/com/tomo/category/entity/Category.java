@@ -14,9 +14,7 @@ import java.time.temporal.ChronoUnit;
 
 /** category 테이블에 대응하는 공부 카테고리 엔티티. */
 @Entity
-@Table(
-    name = "category",
-    uniqueConstraints = @UniqueConstraint(columnNames = {"users_id", "category_nm"}))
+@Table(name = "category", uniqueConstraints = @UniqueConstraint(columnNames = {"users_id", "name"}))
 public class Category {
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -26,7 +24,7 @@ public class Category {
   @Column(name = "users_id", nullable = false, length = 36, updatable = false)
   private String userId;
 
-  @Column(name = "category_nm", nullable = false, length = 100)
+  @Column(name = "name", nullable = false, length = 100)
   private String categoryName;
 
   @Column(name = "created_at", nullable = false, updatable = false)

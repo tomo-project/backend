@@ -56,7 +56,7 @@ public record TodoListResponse(
    *
    * @param todoId To-do ID
    * @param title 제목
-   * @param category 공부 카테고리
+   * @param name 공부 카테고리 이름
    * @param priority 우선순위
    * @param dueDate 마감일
    * @param completed 완료 여부
@@ -72,8 +72,11 @@ public record TodoListResponse(
               example = "자료구조 2장 학습",
               requiredMode = Schema.RequiredMode.REQUIRED)
           String title,
-      @Schema(description = "공부 카테고리", example = "전공", requiredMode = Schema.RequiredMode.REQUIRED)
-          String category,
+      @Schema(
+              description = "공부 카테고리 이름",
+              example = "전공",
+              requiredMode = Schema.RequiredMode.REQUIRED)
+          String name,
       @Schema(description = "우선순위", example = "HIGH", requiredMode = Schema.RequiredMode.REQUIRED)
           TodoPriority priority,
       @Schema(

@@ -89,7 +89,7 @@ class CategoryPersistenceTest {
     LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
     entityManager
         .createNativeQuery(
-            "INSERT INTO category (category_id, users_id, category_nm, created_at, updated_at) "
+            "INSERT INTO category (category_id, users_id, name, created_at, updated_at) "
                 + "VALUES (?, ?, ?, ?, ?)")
         .setParameter(1, 200L)
         .setParameter(2, owner.getId())
@@ -99,7 +99,7 @@ class CategoryPersistenceTest {
         .executeUpdate();
     entityManager
         .createNativeQuery(
-            "INSERT INTO category (category_id, users_id, category_nm, created_at, updated_at) "
+            "INSERT INTO category (category_id, users_id, name, created_at, updated_at) "
                 + "VALUES (?, ?, ?, ?, ?)")
         .setParameter(1, 100L)
         .setParameter(2, owner.getId())

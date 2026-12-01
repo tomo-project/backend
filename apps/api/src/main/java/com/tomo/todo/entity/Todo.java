@@ -27,7 +27,7 @@ public class Todo {
   @Column(name = "title", nullable = false, length = 200)
   private String title;
 
-  @Column(name = "category_nm", nullable = false, length = 100)
+  @Column(name = "name", nullable = false, length = 100)
   private String categoryName;
 
   @Enumerated(EnumType.STRING)

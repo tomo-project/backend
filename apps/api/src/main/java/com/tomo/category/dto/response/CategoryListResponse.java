@@ -40,14 +40,14 @@ public record CategoryListResponse(
    * 공부 카테고리 단건 응답 객체.
    *
    * @param categoryId 카테고리 ID
-   * @param categoryName 공부 카테고리 이름
+   * @param name 공부 카테고리 이름
    */
   @Schema(description = "카테고리 객체")
   public record CategoryItemResponse(
       @Schema(description = "카테고리 ID", example = "1", requiredMode = Schema.RequiredMode.REQUIRED)
           Long categoryId,
-      @Schema(description = "카테고리", example = "전공", requiredMode = Schema.RequiredMode.REQUIRED)
-          String categoryName) {
+      @Schema(description = "카테고리 이름", example = "전공", requiredMode = Schema.RequiredMode.REQUIRED)
+          String name) {
 
     /**
      * 단건 조회 결과를 응답 객체로 변환한다.
@@ -56,7 +56,7 @@ public record CategoryListResponse(
      * @return 단건 응답 객체
      */
     public static CategoryItemResponse from(CategoryItemResult item) {
-      return new CategoryItemResponse(item.categoryId(), item.categoryName());
+      return new CategoryItemResponse(item.categoryId(), item.name());
     }
   }
 }
