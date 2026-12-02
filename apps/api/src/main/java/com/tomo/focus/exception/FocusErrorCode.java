@@ -28,9 +28,6 @@ public enum FocusErrorCode implements ErrorCode {
   /** 다른 사용자의 집중 세션 결과를 조회할 수 없습니다. */
   FOCUS_SESSION_RECORD_VIEW_FORBIDDEN(403, "다른 사용자의 집중 세션 결과를 조회할 수 없습니다."),
 
-  /** 요청한 To-do가 존재하지 않습니다. */
-  TODO_NOT_FOUND(404, "요청한 To-do가 존재하지 않습니다."),
-
   /** 요청한 집중 세션이 존재하지 않습니다. */
   FOCUS_SESSION_NOT_FOUND(404, "요청한 집중 세션이 존재하지 않습니다."),
 

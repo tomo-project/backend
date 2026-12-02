@@ -3,6 +3,7 @@ package com.tomo.todo.service;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.Todo;
+import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
@@ -61,10 +62,10 @@ public class TodoQueryService implements TodoFocusQueryService {
   @Override
   @Transactional(readOnly = true)
   public TodoFocusAccess getTodoFocusAccess(String userId, Long todoId) {
-    Todo todo = todoRepository.findByIdAndDeletedAtIsNull(todoId).orElse(null);
-    if (todo == null) {
-      return TodoFocusAccess.NOT_FOUND;
-    }
+    Todo todo =
+        todoRepository
+            .findByIdAndDeletedAtIsNull(todoId)
+            .orElseThrow(() -> new BusinessException(TodoErrorCode.TODO_NOT_FOUND));
     return userId.equals(todo.getUserId()) ? TodoFocusAccess.AVAILABLE : TodoFocusAccess.FORBIDDEN;
   }
 

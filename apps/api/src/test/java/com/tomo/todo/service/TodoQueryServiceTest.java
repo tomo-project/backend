@@ -25,6 +25,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -48,6 +49,23 @@ class TodoQueryServiceTest {
   @BeforeEach
   void setUp() {
     service = new TodoQueryService(todoRepository, todoAccessService);
+  }
+
+  @Test
+  @DisplayName("집중 세션용 To-do 조회에서 대상이 없으면 TODO_NOT_FOUND를 던진다")
+  void rejectsMissingTodoForFocusSession() {
+    // given
+    when(todoRepository.findByIdAndDeletedAtIsNull(TODO_ID)).thenReturn(Optional.empty());
+
+    // when
+    Throwable thrown = catchThrowable(() -> service.getTodoFocusAccess(USER_ID, TODO_ID));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_NOT_FOUND));
   }
 
   @Test

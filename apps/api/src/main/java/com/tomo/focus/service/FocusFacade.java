@@ -60,9 +60,6 @@ public class FocusFacade {
     if (command.todoId() != null) {
       TodoFocusAccess todoFocusAccess =
           todoFocusQueryService.getTodoFocusAccess(command.userId(), command.todoId());
-      if (todoFocusAccess == TodoFocusAccess.NOT_FOUND) {
-        throw new BusinessException(FocusErrorCode.TODO_NOT_FOUND);
-      }
       if (todoFocusAccess == TodoFocusAccess.FORBIDDEN) {
         throw new BusinessException(FocusErrorCode.TODO_ACCESS_FORBIDDEN);
       }
@@ -88,9 +85,6 @@ public class FocusFacade {
     FocusSessionTodoLinkResult sessionResult = focusCommandService.getSessionForTodoLink(command);
     TodoFocusAccess todoFocusAccess =
         todoFocusQueryService.getTodoFocusAccess(command.userId(), command.todoId());
-    if (todoFocusAccess == TodoFocusAccess.NOT_FOUND) {
-      throw new BusinessException(FocusErrorCode.TODO_NOT_FOUND);
-    }
     if (todoFocusAccess == TodoFocusAccess.FORBIDDEN) {
       throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
     }

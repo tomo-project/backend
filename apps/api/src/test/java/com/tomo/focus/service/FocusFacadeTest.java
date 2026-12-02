@@ -13,6 +13,7 @@ import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
+import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.TodoFocusQueryService;
 import com.tomo.todo.service.model.TodoFocusAccess;
 import com.tomo.user.service.UserFocusSessionLockService;
@@ -88,7 +89,7 @@ class FocusFacadeTest {
     StartFocusSessionCommand command = new StartFocusSessionCommand(USER_ID, 25, 5, 4, 1L);
     when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
     when(todoFocusQueryService.getTodoFocusAccess(USER_ID, 1L))
-        .thenReturn(TodoFocusAccess.NOT_FOUND);
+        .thenThrow(new BusinessException(TodoErrorCode.TODO_NOT_FOUND));
 
     // when
     Throwable thrown = catchThrowable(() -> focusFacade.startSession(command));
@@ -98,7 +99,7 @@ class FocusFacadeTest {
         .isInstanceOfSatisfying(
             BusinessException.class,
             exception ->
-                assertThat(exception.getErrorCode()).isEqualTo(FocusErrorCode.TODO_NOT_FOUND));
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_NOT_FOUND));
   }
 
   @Test
@@ -143,7 +144,7 @@ class FocusFacadeTest {
                 4,
                 OffsetDateTime.now(ZoneOffset.UTC)));
     when(todoFocusQueryService.getTodoFocusAccess(USER_ID, 1L))
-        .thenReturn(TodoFocusAccess.NOT_FOUND);
+        .thenThrow(new BusinessException(TodoErrorCode.TODO_NOT_FOUND));
 
     // when
     Throwable thrown = catchThrowable(() -> focusFacade.linkTodo(command));
@@ -153,7 +154,7 @@ class FocusFacadeTest {
         .isInstanceOfSatisfying(
             BusinessException.class,
             exception ->
-                assertThat(exception.getErrorCode()).isEqualTo(FocusErrorCode.TODO_NOT_FOUND));
+                assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_NOT_FOUND));
     verify(focusCommandService, org.mockito.Mockito.never()).linkTodo(command);
   }
 

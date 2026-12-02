@@ -242,7 +242,7 @@ public interface FocusApiDocs {
                               "success": false,
                               "error": {
                                 "code": "FOCUS_SESSION_ALREADY_ACTIVE",
-                                "message": "이미 진행 중인 집중 세션이 있습니다."
+                                "message": "이미 진행 중인 집중 세션이 있어 새로운 집중 세션을 시작할 수 없습니다."
                               },
                               "meta": {
                                 "requestId": "req_01J9ABCDEF",
