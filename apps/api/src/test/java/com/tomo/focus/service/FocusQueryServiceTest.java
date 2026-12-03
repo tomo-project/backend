@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.entity.FocusInterval;
@@ -296,6 +297,32 @@ class FocusQueryServiceTest {
             BusinessException.class,
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(focusSessionRepository, focusRoundRepository, focusIntervalRepository);
+  }
+
+  @Test
+  @DisplayName("목록·상세 조회 시 사용자 ID가 비어 있으면 INVALID_ACCESS_TOKEN을 던진다")
+  void rejectsBlankUserIdWithInvalidAccessToken() {
+    // given
+    FocusSessionListQuery blankUserListQuery =
+        new FocusSessionListQuery(" ", FocusSessionPeriod.DAY, LocalDate.of(2026, 10, 13), 0, 20);
+
+    // when
+    Throwable listThrown = catchThrowable(() -> service.getSessionList(blankUserListQuery));
+    Throwable detailThrown =
+        catchThrowable(() -> service.getSessionDetail(" ", "session_01J9ABCDEF"));
+
+    // then
+    assertThat(listThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    assertThat(detailThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
     verifyNoInteractions(focusSessionRepository, focusRoundRepository, focusIntervalRepository);
   }
 

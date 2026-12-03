@@ -1,5 +1,6 @@
 package com.tomo.focus.service;
 
+import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.entity.FocusInterval;
@@ -80,7 +81,7 @@ public class FocusQueryService {
    *
    * @param query 집중 세션 목록 조회 조건
    * @return To-do 제목 결합 전의 집중 세션 목록 페이지 결과
-   * @throws BusinessException 조회 조건 또는 페이지 파라미터가 유효하지 않은 경우
+   * @throws BusinessException 인증 정보가 없거나 조회 조건·페이지 파라미터가 유효하지 않은 경우
    */
   @Transactional(readOnly = true)
   public FocusSessionSummaryPage getSessionList(FocusSessionListQuery query) {
@@ -150,13 +151,11 @@ public class FocusQueryService {
    * @param userId 인증된 사용자 ID
    * @param sessionId 조회할 집중 세션 ID
    * @return To-do 제목 결합 전의 집중 세션 상세 조회 결과
-   * @throws BusinessException sessionId 형식이 잘못되었거나, 세션이 없거나, 접근 권한이 없거나, 아직 종료되지 않은 경우
+   * @throws BusinessException 인증 정보가 없거나, sessionId 형식이 잘못되었거나, 세션이 없거나, 접근 권한이 없거나, 아직 종료되지 않은 경우
    */
   @Transactional(readOnly = true)
   public FocusSessionDetailSummary getSessionDetail(String userId, String sessionId) {
-    if (userId == null || userId.isBlank()) {
-      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
-    }
+    validateUserId(userId);
     validateSessionId(sessionId);
 
     FocusSession session =
@@ -203,10 +202,11 @@ public class FocusQueryService {
   }
 
   private void validateListQuery(FocusSessionListQuery query) {
-    if (query == null
-        || query.userId() == null
-        || query.userId().isBlank()
-        || query.period() == null) {
+    if (query == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    validateUserId(query.userId());
+    if (query.period() == null) {
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
     if (query.page() != null && query.page() < 0) {
@@ -214,6 +214,12 @@ public class FocusQueryService {
     }
     if (query.size() != null && query.size() <= 0) {
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  private void validateUserId(String userId) {
+    if (userId == null || userId.isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
     }
   }
 
