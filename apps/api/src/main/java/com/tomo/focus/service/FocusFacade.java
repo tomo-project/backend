@@ -8,6 +8,7 @@ import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
 import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
+import com.tomo.focus.service.model.ActiveFocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionStatusChangeOutcome;
 import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
@@ -19,7 +20,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 집중 세션 생성과 관련 도메인 검증을 조정한다. */
+/** 집중 세션 생성·조회·상태 변경과 관련 도메인 검증을 조정한다. */
 @Service
 public class FocusFacade {
   private final FocusCommandService focusCommandService;
@@ -47,6 +48,20 @@ public class FocusFacade {
     this.focusStatusCommandService = focusStatusCommandService;
     this.todoFocusQueryService = todoFocusQueryService;
     this.userFocusSessionLockService = userFocusSessionLockService;
+  }
+
+  /**
+   * 인증된 사용자의 활성 집중 세션을 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @return 활성 집중 세션과 서버 시각. 활성 세션이 없으면 session이 null인 결과
+   * @throws BusinessException 인증 정보가 없거나 활성 세션 조회 권한이 없는 경우
+   */
+  public ActiveFocusSessionResult findActiveSession(String userId) {
+    if (userId == null || userId.isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+    return focusStatusCommandService.findActiveSession(userId);
   }
 
   /**

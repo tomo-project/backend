@@ -1,5 +1,6 @@
 package com.tomo.focus.service;
 
+import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.entity.FocusInterval;
@@ -14,6 +15,8 @@ import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
 import com.tomo.focus.service.command.ExtendFocusSessionCommand;
+import com.tomo.focus.service.model.ActiveFocusSessionDetails;
+import com.tomo.focus.service.model.ActiveFocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionStatusChangeOutcome;
 import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
 import com.tomo.user.repository.UserRepository;
@@ -30,9 +33,16 @@ import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 집중 세션 상태와 회차·시간 구간을 함께 변경한다. */
+/** 집중 세션 상태와 회차·시간 구간을 함께 변경하고 활성 상태를 조회한다. */
 @Service
 public class FocusStatusCommandService {
+  private static final List<FocusSessionStatus> ACTIVE_STATUSES =
+      List.of(
+          FocusSessionStatus.FOCUSING,
+          FocusSessionStatus.RESTING,
+          FocusSessionStatus.PAUSED,
+          FocusSessionStatus.AWAITING_EXTENSION);
+
   private final FocusSessionRepository focusSessionRepository;
   private final FocusRoundRepository focusRoundRepository;
   private final FocusIntervalRepository focusIntervalRepository;
@@ -67,6 +77,65 @@ public class FocusStatusCommandService {
     this.userFocusSessionLockService = userFocusSessionLockService;
     this.userRepository = userRepository;
     this.clock = clock;
+  }
+
+  /**
+   * 인증된 사용자의 활성 집중 세션을 조회하고 경과 단계·접속 확인 또는 복구 기한 만료를 반영한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @return 활성 집중 세션과 서버 시각. 활성 세션이 없거나 복구 기한이 만료되었으면 session이 null인 결과
+   * @throws BusinessException 인증 정보가 없거나 활성 집중 세션 조회 권한이 없는 경우
+   * @throws IllegalStateException 활성 집중 세션이 중복 존재하거나 회차·구간 정합성이 깨진 경우
+   */
+  @Transactional
+  public ActiveFocusSessionResult findActiveSession(String userId) {
+    if (userId == null || userId.isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+    if (!userFocusSessionLockService.lockUser(userId)) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_VIEW_FORBIDDEN);
+    }
+
+    List<FocusSession> activeSessions =
+        focusSessionRepository.findAllByUserIdAndStatusInForUpdate(userId, ACTIVE_STATUSES);
+    if (activeSessions.isEmpty()) {
+      return ActiveFocusSessionResult.empty();
+    }
+    if (activeSessions.size() > 1) {
+      throw new IllegalStateException("사용자에게 활성 집중 세션이 두 개 이상 존재합니다.");
+    }
+
+    FocusSession session = activeSessions.get(0);
+    LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MILLIS);
+    FocusSessionTimeline timeline = loadTimeline(session);
+    List<FocusRound> rounds = timeline.rounds();
+    List<FocusInterval> intervals = timeline.intervals();
+
+    if (!now.isBefore(session.getLastSeenAt().plusSeconds(300))) {
+      finalizeExpiredSession(session, rounds, intervals, now);
+      return ActiveFocusSessionResult.empty();
+    }
+
+    session = advanceElapsedPhases(session, rounds, intervals, now);
+    session = recordSuccessfulContact(session, now);
+    outboxPublisher.publish(session, now);
+
+    FocusRound currentRound = currentRound(rounds);
+    Timer timer = timer(session, currentRound, intervals, now);
+    ActiveFocusSessionDetails details =
+        new ActiveFocusSessionDetails(
+            session.getId(),
+            session.getStatus(),
+            session.getFocusSeconds() / 60,
+            session.getBreakSeconds() / 60,
+            session.getRepeatCount(),
+            currentRound.getRoundNo(),
+            session.getRepeatCount(),
+            remainingCycles(session, currentRound),
+            timer.remainingSeconds(),
+            timer.phaseEndsAt() == null ? null : toUtcOffset(timer.phaseEndsAt()),
+            toUtcOffset(session.getStartedAt()));
+    return new ActiveFocusSessionResult(details, toUtcOffset(now));
   }
 
   /**
@@ -242,12 +311,13 @@ public class FocusStatusCommandService {
       LocalDateTime requestTime) {
     LocalDateTime cutoff = session.getLastSeenAt();
     session = advanceElapsedPhases(session, rounds, intervals, cutoff);
+    boolean completed =
+        session.getStatus() == FocusSessionStatus.AWAITING_EXTENSION
+            && rounds.size() == session.getRepeatCount()
+            && rounds.stream().allMatch(round -> round.getFocusCompletedAt() != null);
     if (hasOpenInterval(intervals)) {
       closeOpenInterval(intervals, null, cutoff);
     }
-    boolean completed =
-        rounds.size() == session.getRepeatCount()
-            && rounds.stream().allMatch(round -> round.getFocusCompletedAt() != null);
     FocusRound currentRound = currentRound(rounds);
     endRound(currentRound, rounds, cutoff);
     session =
@@ -538,7 +608,9 @@ public class FocusStatusCommandService {
 
   private static int remainingCycles(FocusSession session, FocusRound round) {
     if (session.getStatus() == FocusSessionStatus.COMPLETED
-        || session.getStatus() == FocusSessionStatus.AWAITING_EXTENSION) {
+        || session.getStatus() == FocusSessionStatus.AWAITING_EXTENSION
+        || (round.getRoundNo() == session.getRepeatCount()
+            && round.getFocusCompletedAt() != null)) {
       return 0;
     }
     return Math.max(0, session.getRepeatCount() - round.getRoundNo() + 1);

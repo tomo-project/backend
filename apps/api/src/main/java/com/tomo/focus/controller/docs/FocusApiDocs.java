@@ -7,6 +7,7 @@ import com.tomo.focus.dto.request.FocusSessionExtensionRequest;
 import com.tomo.focus.dto.request.FocusSessionStartRequest;
 import com.tomo.focus.dto.request.FocusSessionStatusUpdateRequest;
 import com.tomo.focus.dto.request.FocusSessionTodoLinkRequest;
+import com.tomo.focus.dto.response.FocusSessionActiveResponse;
 import com.tomo.focus.dto.response.FocusSessionStartResponse;
 import com.tomo.focus.dto.response.FocusSessionStatusUpdateResponse;
 import com.tomo.focus.dto.response.FocusSessionTodoLinkResponse;
@@ -27,6 +28,172 @@ import org.springframework.http.MediaType;
 /** 집중 세션 API 명세. */
 @Tag(name = "Focus Session", description = "집중 세션 관리")
 public interface FocusApiDocs {
+  /**
+   * 인증된 사용자의 활성 집중 세션을 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param request HTTP 요청
+   * @return 활성 집중 세션과 서버 시각 또는 session이 null인 응답
+   */
+  @Operation(
+      summary = "활성 세션 조회",
+      description =
+          """
+          Access Token으로 인증된 사용자 본인의 활성 집중 세션을 조회합니다.
+
+          ### 요청 방법
+          - `GET /api/v1/focus-sessions/active`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - Path, Query, Request Body는 없습니다.
+
+          ### 처리 기준
+          - MySQL 원본 상태와 복구 기한을 사용자 행 → 세션 행 잠금 순서로 검증합니다.
+          - 활성 상태는 `FOCUSING`, `PAUSED`, `RESTING`, `AWAITING_EXTENSION`이며, `COMPLETED`, `STOPPED` 세션은 반환하지 않습니다.
+          - 활성 세션이 없는 것은 오류가 아니며 `200 OK`와 `data.session: null`로 응답합니다.
+          - 마지막 정상 접속 확인 시각부터 300초 미만인 경우에만 복구를 허용하고, 300초 이상 경과한 세션은 마지막 정상 확인 시각 기준으로 만료 정산 및 삭제 Outbox 기록 후 `data.session: null`을 반환합니다.
+          - 정상 조회 시 경과한 단계 전환을 예정 경계 시각 기준으로 반영하고, `last_seen_at`, `event_version` 및 Transactional Outbox를 동일 트랜잭션에 저장합니다. 단순 접속 확인만 발생한 경우 `updated_at`은 유지합니다.
+          - MySQL 및 Outbox 커밋 성공 시 Redis 동기화 실패와 무관하게 성공 응답을 반환하며, Redis 동기화는 Outbox 작업으로 비동기 재시도합니다.
+          - `currentCycle`은 1부터 시작하며 휴식 중에도 직전 집중 회차를 유지합니다. `totalCycles`는 `repeatCount`와 같고, `remainingCycles`는 현재 회차를 포함한 미완료 회차 수입니다.
+          - `AWAITING_EXTENSION`에서는 `currentCycle`=`totalCycles`=`repeatCount`, `remainingCycles`=0, `phaseRemainingSeconds`=0, `phaseEndsAt`=`null`이며, 연장 집중 중에도 기본 회차 수는 변경하지 않고 `remainingCycles`=0을 유지합니다.
+          - `PAUSED`에서는 잔여 초를 고정하고 `phaseEndsAt`을 `null`로 반환합니다.
+          - 날짜·시간은 ISO 8601 형식으로 반환하며 서버 저장 기준은 UTC입니다.
+
+          ### 오류 응답
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `403 FOCUS_SESSION_VIEW_FORBIDDEN`: 활성 집중 세션을 조회할 권한이 없는 경우
+          - `500 INTERNAL_SERVER_ERROR`: MySQL 또는 Outbox 저장 실패 등 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "활성 집중 세션 조회 성공",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples = {
+                  @ExampleObject(
+                      name = "활성 세션 있음",
+                      value =
+                          """
+                          {
+                            "success": true,
+                            "data": {
+                              "session": {
+                                "sessionId": "session_01J9ABCDEF",
+                                "status": "FOCUSING",
+                                "focusMinutes": 25,
+                                "breakMinutes": 5,
+                                "repeatCount": 4,
+                                "currentCycle": 1,
+                                "totalCycles": 4,
+                                "remainingCycles": 4,
+                                "phaseRemainingSeconds": 900,
+                                "phaseEndsAt": "2026-10-13T10:25:00Z",
+                                "startedAt": "2026-10-13T10:00:00Z"
+                              },
+                              "serverTime": "2026-10-13T10:10:00Z"
+                            },
+                            "meta": {
+                              "requestId": "req_01J9ABCDEF",
+                              "timestamp": "2026-10-13T10:10:00Z"
+                            }
+                          }
+                          """),
+                  @ExampleObject(
+                      name = "활성 세션 없음",
+                      value =
+                          """
+                          {
+                            "success": true,
+                            "data": {
+                              "session": null
+                            },
+                            "meta": {
+                              "requestId": "req_01J9ABCDEF",
+                              "timestamp": "2026-10-13T10:10:00Z"
+                            }
+                          }
+                          """)
+                })),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token이 없거나 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INVALID_ACCESS_TOKEN",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T10:10:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "활성 집중 세션을 조회할 권한이 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "FOCUS_SESSION_VIEW_FORBIDDEN",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "FOCUS_SESSION_VIEW_FORBIDDEN",
+                                "message": "활성 집중 세션을 조회할 권한이 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T10:10:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INTERNAL_SERVER_ERROR",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T10:10:00Z"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<FocusSessionActiveResponse> getActiveFocusSession(
+      @Parameter(hidden = true) String userId,
+      @Parameter(hidden = true) HttpServletRequest request);
+
   /**
    * 집중 세션을 시작한다.
    *

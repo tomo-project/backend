@@ -27,6 +27,20 @@ public interface FocusSessionRepository extends JpaRepository<FocusSession, Stri
   Optional<FocusSession> findByIdForUpdate(@Param("sessionId") String sessionId);
 
   /**
+   * 사용자의 활성 집중 세션 행을 배타 잠금으로 조회한다.
+   *
+   * @param userId 사용자 식별자
+   * @param statuses 활성 상태 목록
+   * @return 잠금 조회된 활성 집중 세션 목록
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      "select s from FocusSession s where s.userId = :userId and s.status in :statuses "
+          + "order by s.startedAt desc")
+  List<FocusSession> findAllByUserIdAndStatusInForUpdate(
+      @Param("userId") String userId, @Param("statuses") Collection<FocusSessionStatus> statuses);
+
+  /**
    * 집중 세션 상태와 수정 시각을 갱신한다.
    *
    * @param sessionId 집중 세션 ID

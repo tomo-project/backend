@@ -6,12 +6,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
+import com.tomo.focus.service.model.ActiveFocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import com.tomo.todo.exception.TodoErrorCode;
@@ -46,6 +48,36 @@ class FocusFacadeTest {
             focusStatusCommandService,
             todoFocusQueryService,
             userFocusSessionLockService);
+  }
+
+  @Test
+  @DisplayName("활성 세션 조회 요청은 상태 변경 서비스로 전달한다")
+  void findsActiveSession() {
+    // given
+    ActiveFocusSessionResult expected = ActiveFocusSessionResult.empty();
+    when(focusStatusCommandService.findActiveSession(USER_ID)).thenReturn(expected);
+
+    // when
+    ActiveFocusSessionResult result = focusFacade.findActiveSession(USER_ID);
+
+    // then
+    assertThat(result).isEqualTo(expected);
+    verify(focusStatusCommandService).findActiveSession(USER_ID);
+  }
+
+  @Test
+  @DisplayName("사용자 ID가 비어 있으면 INVALID_ACCESS_TOKEN으로 활성 세션 조회를 거부한다")
+  void rejectsBlankUserIdForActiveSession() {
+    // when
+    Throwable thrown = catchThrowable(() -> focusFacade.findActiveSession(" "));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(focusStatusCommandService);
   }
 
   @Test
@@ -198,24 +230,30 @@ class FocusFacadeTest {
   @Test
   @DisplayName("세션 연장 요청은 상태 변경 서비스로 전달한다")
   void extendsFocusSession() {
+    // given
     ExtendFocusSessionCommand command =
         new ExtendFocusSessionCommand(USER_ID, "session_01J9ABCDEF", 5);
     when(focusStatusCommandService.extendSession(command)).thenReturn(false);
 
+    // when
     focusFacade.extendSession(command);
 
+    // then
     verify(focusStatusCommandService).extendSession(command);
   }
 
   @Test
   @DisplayName("복구 기한이 지난 세션의 연장 요청은 FOCUS_SESSION_EXTENSION_CONFLICT로 거부한다")
   void rejectsExtensionAfterRecoveryDeadline() {
+    // given
     ExtendFocusSessionCommand command =
         new ExtendFocusSessionCommand(USER_ID, "session_01J9ABCDEF", 5);
     when(focusStatusCommandService.extendSession(command)).thenReturn(true);
 
+    // when
     Throwable thrown = catchThrowable(() -> focusFacade.extendSession(command));
 
+    // then
     assertThat(thrown)
         .isInstanceOfSatisfying(
             BusinessException.class,

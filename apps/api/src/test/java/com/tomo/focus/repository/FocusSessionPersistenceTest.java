@@ -7,18 +7,25 @@ import com.tomo.focus.entity.FocusInterval;
 import com.tomo.focus.entity.FocusIntervalKind;
 import com.tomo.focus.entity.FocusRound;
 import com.tomo.focus.entity.FocusSession;
+import com.tomo.focus.entity.FocusSessionOutbox;
+import com.tomo.focus.entity.FocusSessionOutboxEventType;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.service.FocusCommandService;
 import com.tomo.focus.service.FocusSessionOutboxPublisher;
+import com.tomo.focus.service.FocusStatusCommandService;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
+import com.tomo.focus.service.model.ActiveFocusSessionResult;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.user.entity.User;
+import com.tomo.user.repository.UserRepository;
+import com.tomo.user.service.UserFocusSessionLockServiceImpl;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -33,6 +40,7 @@ import org.springframework.test.context.ActiveProfiles;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 class FocusSessionPersistenceTest {
   @Autowired private EntityManager entityManager;
+  @Autowired private UserRepository userRepository;
   @Autowired private FocusSessionRepository focusSessionRepository;
   @Autowired private FocusRoundRepository focusRoundRepository;
   @Autowired private FocusIntervalRepository focusIntervalRepository;
@@ -69,6 +77,132 @@ class FocusSessionPersistenceTest {
                     FocusSessionStatus.PAUSED,
                     FocusSessionStatus.AWAITING_EXTENSION)))
         .isTrue();
+  }
+
+  @Test
+  @DisplayName("단순 활성 세션 조회는 updated_at을 유지하면서 last_seen_at·event_version과 Outbox를 갱신한다")
+  void pollsActiveSessionPreservingUpdatedAt() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 13, 1, 0, 0);
+    LocalDateTime pollTime = startedAt.plusSeconds(30);
+    User user = persistActiveUser(startedAt);
+    FocusCommandService startService = focusCommandService(startedAt);
+    String sessionId =
+        startService
+            .startSession(new StartFocusSessionCommand(user.getId(), 25, 5, 4, null))
+            .sessionId();
+    entityManager.clear();
+
+    FocusStatusCommandService statusService = focusStatusCommandService(pollTime);
+
+    // when
+    ActiveFocusSessionResult result = statusService.findActiveSession(user.getId());
+    entityManager.flush();
+    entityManager.clear();
+
+    // then
+    FocusSession reloaded = focusSessionRepository.findById(sessionId).orElseThrow();
+    List<FocusSessionOutbox> outboxes = focusSessionOutboxRepository.findAll();
+    assertThat(result.session()).isNotNull();
+    assertThat(result.session().sessionId()).isEqualTo(sessionId);
+    assertThat(result.session().status()).isEqualTo(FocusSessionStatus.FOCUSING);
+    assertThat(result.session().currentCycle()).isEqualTo(1);
+    assertThat(result.session().totalCycles()).isEqualTo(4);
+    assertThat(result.session().remainingCycles()).isEqualTo(4);
+    assertThat(result.session().phaseRemainingSeconds()).isEqualTo(1470);
+    assertThat(result.session().phaseEndsAt())
+        .isEqualTo(OffsetDateTime.of(startedAt.plusSeconds(1500), ZoneOffset.UTC));
+    assertThat(result.serverTime()).isEqualTo(OffsetDateTime.of(pollTime, ZoneOffset.UTC));
+    assertThat(reloaded.getUpdatedAt()).isEqualTo(startedAt);
+    assertThat(reloaded.getLastSeenAt()).isEqualTo(pollTime);
+    assertThat(reloaded.getEventVersion()).isEqualTo(2);
+    assertThat(outboxes).hasSize(2);
+    assertThat(outboxes.get(1).getEventType()).isEqualTo(FocusSessionOutboxEventType.SYNC_SESSION);
+    assertThat(outboxes.get(1).getEventVersion()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("여러 단계가 경과한 뒤 활성 세션 조회 시 예정 경계 시각 기준으로 회차와 구간을 순차 전환한다")
+  void advancesMultipleElapsedPhasesOnActiveSessionQuery() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 13, 1, 0, 0);
+    LocalDateTime pollTime = startedAt.plusSeconds(150);
+    User user = persistActiveUser(startedAt);
+    FocusCommandService startService = focusCommandService(startedAt);
+    String sessionId =
+        startService
+            .startSession(new StartFocusSessionCommand(user.getId(), 1, 1, 2, null))
+            .sessionId();
+    entityManager.clear();
+
+    FocusStatusCommandService statusService = focusStatusCommandService(pollTime);
+
+    // when
+    ActiveFocusSessionResult result = statusService.findActiveSession(user.getId());
+    entityManager.flush();
+    entityManager.clear();
+
+    // then
+    List<FocusRound> rounds = focusRoundRepository.findAllBySessionIdOrderByRoundNoAsc(sessionId);
+    List<FocusInterval> intervals =
+        focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(
+            rounds.stream().map(FocusRound::getId).toList());
+    assertThat(result.session()).isNotNull();
+    assertThat(result.session().status()).isEqualTo(FocusSessionStatus.FOCUSING);
+    assertThat(result.session().currentCycle()).isEqualTo(2);
+    assertThat(result.session().totalCycles()).isEqualTo(2);
+    assertThat(result.session().remainingCycles()).isEqualTo(1);
+    assertThat(result.session().phaseRemainingSeconds()).isEqualTo(30);
+    assertThat(result.session().phaseEndsAt())
+        .isEqualTo(OffsetDateTime.of(startedAt.plusSeconds(180), ZoneOffset.UTC));
+    assertThat(rounds).hasSize(2);
+    assertThat(rounds.get(0).getFocusCompletedAt()).isEqualTo(startedAt.plusSeconds(60));
+    assertThat(rounds.get(0).getEndedAt()).isEqualTo(startedAt.plusSeconds(120));
+    assertThat(rounds.get(1).getStartedAt()).isEqualTo(startedAt.plusSeconds(120));
+    assertThat(intervals).hasSize(3);
+    assertThat(intervals.get(0).getKind()).isEqualTo(FocusIntervalKind.FOCUS);
+    assertThat(intervals.get(0).getEndedAt()).isEqualTo(startedAt.plusSeconds(60));
+    assertThat(intervals.get(1).getKind()).isEqualTo(FocusIntervalKind.BREAK);
+    assertThat(intervals.get(1).getStartedAt()).isEqualTo(startedAt.plusSeconds(60));
+    assertThat(intervals.get(1).getEndedAt()).isEqualTo(startedAt.plusSeconds(120));
+    assertThat(intervals.get(2).getKind()).isEqualTo(FocusIntervalKind.FOCUS);
+    assertThat(intervals.get(2).getStartedAt()).isEqualTo(startedAt.plusSeconds(120));
+    assertThat(intervals.get(2).getEndedAt()).isNull();
+  }
+
+  @Test
+  @DisplayName("복구 기한이 지난 활성 세션 조회는 마지막 정상 확인 시각까지 정산하고 DELETE Outbox를 기록한 뒤 null을 반환한다")
+  void settlesExpiredSessionAndReturnsNullOnPersistenceActiveQuery() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 13, 1, 0, 0);
+    LocalDateTime expiredAt = startedAt.plusSeconds(300);
+    User user = persistActiveUser(startedAt);
+    FocusCommandService startService = focusCommandService(startedAt);
+    String sessionId =
+        startService
+            .startSession(new StartFocusSessionCommand(user.getId(), 25, 5, 2, null))
+            .sessionId();
+    entityManager.clear();
+
+    FocusStatusCommandService statusService = focusStatusCommandService(expiredAt);
+
+    // when
+    ActiveFocusSessionResult result = statusService.findActiveSession(user.getId());
+    entityManager.flush();
+    entityManager.clear();
+
+    // then
+    FocusSession settled = focusSessionRepository.findById(sessionId).orElseThrow();
+    List<FocusSessionOutbox> outboxes = focusSessionOutboxRepository.findAll();
+    assertThat(result.session()).isNull();
+    assertThat(result.serverTime()).isNull();
+    assertThat(settled.getStatus()).isEqualTo(FocusSessionStatus.STOPPED);
+    assertThat(settled.getLastSeenAt()).isEqualTo(startedAt);
+    assertThat(settled.getEventVersion()).isEqualTo(2);
+    assertThat(outboxes).hasSize(2);
+    assertThat(outboxes.get(1).getEventType())
+        .isEqualTo(FocusSessionOutboxEventType.DELETE_SESSION);
+    assertThat(outboxes.get(1).getEventVersion()).isEqualTo(2);
   }
 
   @Test
@@ -234,5 +368,39 @@ class FocusSessionPersistenceTest {
     assertThat(extendedRound.getPlannedFocusSeconds()).isEqualTo(1800);
     assertThat(extendedRound.getFocusCompletedAt()).isEqualTo(startedAt);
     assertThat(extendedRound.getEndedAt()).isNull();
+  }
+
+  private User persistActiveUser(LocalDateTime createdAt) {
+    User user = new User(createdAt);
+    entityManager.persist(user);
+    entityManager.flush();
+    entityManager
+        .createNativeQuery(
+            "UPDATE users SET account_status = 'ACTIVE', nickname = :nickname WHERE users_id = :userId")
+        .setParameter("nickname", "user_" + user.getId().substring(0, 8))
+        .setParameter("userId", user.getId())
+        .executeUpdate();
+    entityManager.flush();
+    return user;
+  }
+
+  private FocusCommandService focusCommandService(LocalDateTime now) {
+    return new FocusCommandService(
+        focusSessionRepository,
+        focusRoundRepository,
+        focusIntervalRepository,
+        new FocusSessionOutboxPublisher(focusSessionOutboxRepository, new ObjectMapper()),
+        Clock.fixed(now.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+  }
+
+  private FocusStatusCommandService focusStatusCommandService(LocalDateTime now) {
+    return new FocusStatusCommandService(
+        focusSessionRepository,
+        focusRoundRepository,
+        focusIntervalRepository,
+        new FocusSessionOutboxPublisher(focusSessionOutboxRepository, new ObjectMapper()),
+        new UserFocusSessionLockServiceImpl(userRepository),
+        userRepository,
+        Clock.fixed(now.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
   }
 }
