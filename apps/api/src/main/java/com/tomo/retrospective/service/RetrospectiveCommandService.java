@@ -1,0 +1,161 @@
+package com.tomo.retrospective.service;
+
+import com.tomo.common.auth.exception.AuthErrorCode;
+import com.tomo.common.exception.BusinessException;
+import com.tomo.common.exception.CommonErrorCode;
+import com.tomo.retrospective.entity.FocusDistractionCode;
+import com.tomo.retrospective.entity.FocusReflection;
+import com.tomo.retrospective.entity.ReflectionDistraction;
+import com.tomo.retrospective.exception.FocusRecordErrorCode;
+import com.tomo.retrospective.repository.FocusReflectionRepository;
+import com.tomo.retrospective.repository.ReflectionDistractionRepository;
+import com.tomo.retrospective.service.command.CreateFocusReflectionCommand;
+import com.tomo.retrospective.service.model.FocusReflectionCreateResult;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 집중 회고 작성 업무를 수행한다. */
+@Service
+public class RetrospectiveCommandService {
+  private static final Logger LOG = LoggerFactory.getLogger(RetrospectiveCommandService.class);
+
+  /** 최소 집중도 점수. */
+  public static final int MIN_FOCUS_SCORE = 1;
+
+  /** 최대 집중도 점수. */
+  public static final int MAX_FOCUS_SCORE = 5;
+
+  /** 기타 방해요소 및 한 줄 회고 최대 길이. */
+  public static final int MAX_TEXT_LENGTH = 500;
+
+  private final FocusReflectionRepository focusReflectionRepository;
+  private final ReflectionDistractionRepository reflectionDistractionRepository;
+  private final Clock clock;
+
+  /**
+   * 집중 회고·방해요소 저장소와 UTC 기준 시계를 주입받는다.
+   *
+   * @param focusReflectionRepository 집중 회고 저장소
+   * @param reflectionDistractionRepository 집중 회고 방해요소 저장소
+   * @param clock UTC 기준 시계
+   */
+  public RetrospectiveCommandService(
+      FocusReflectionRepository focusReflectionRepository,
+      ReflectionDistractionRepository reflectionDistractionRepository,
+      Clock clock) {
+    this.focusReflectionRepository = focusReflectionRepository;
+    this.reflectionDistractionRepository = reflectionDistractionRepository;
+    this.clock = clock;
+  }
+
+  /**
+   * 종료된 집중 세션에 집중 회고를 작성한다.
+   *
+   * @param command 집중 회고 작성 입력 값
+   * @return 생성된 집중 회고 ID
+   * @throws BusinessException 인증 정보가 없거나, 입력값이 유효하지 않거나, 이미 회고가 존재하는 경우
+   */
+  @Transactional
+  public FocusReflectionCreateResult createReflection(CreateFocusReflectionCommand command) {
+    validateCreateCommand(command);
+
+    if (focusReflectionRepository.existsBySessionId(command.sessionId())) {
+      LOG.debug("집중 회고 작성 거부. 이미 회고가 존재하는 세션");
+      throw new BusinessException(FocusRecordErrorCode.FOCUS_RECORD_ALREADY_EXISTS);
+    }
+
+    LocalDateTime createdAt =
+        LocalDateTime.now(clock.withZone(ZoneOffset.UTC)).truncatedTo(ChronoUnit.MICROS);
+    String normalizedOtherDistraction = normalizeOptionalText(command.otherDistraction());
+    String normalizedNote = normalizeOptionalText(command.note());
+
+    FocusReflection reflection =
+        new FocusReflection(
+            command.sessionId(),
+            command.focusScore(),
+            normalizedOtherDistraction,
+            normalizedNote,
+            createdAt);
+
+    FocusReflection saved;
+    try {
+      saved = focusReflectionRepository.saveAndFlush(reflection);
+    } catch (DataIntegrityViolationException exception) {
+      LOG.debug("집중 회고 작성 동시 요청 충돌 발생");
+      throw new BusinessException(FocusRecordErrorCode.FOCUS_RECORD_ALREADY_EXISTS);
+    }
+
+    List<FocusDistractionCode> distractions = command.distractions();
+    if (distractions != null && !distractions.isEmpty()) {
+      List<ReflectionDistraction> entities =
+          distractions.stream()
+              .map(code -> new ReflectionDistraction(saved.getId(), code))
+              .toList();
+      reflectionDistractionRepository.saveAllAndFlush(entities);
+    }
+
+    return new FocusReflectionCreateResult(saved.getId());
+  }
+
+  /**
+   * 집중 회고 작성 입력 값이 도메인 검증 조건을 충족하는지 확인한다.
+   *
+   * @param command 검증할 집중 회고 작성 Command
+   * @throws BusinessException 인증 정보가 없거나, 필수·선택 필드가 도메인 조건을 위반한 경우
+   */
+  public static void validateCreateCommand(CreateFocusReflectionCommand command) {
+    if (command == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    if (command.userId() == null || command.userId().isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+    if (command.sessionId() == null || command.sessionId().isBlank()) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    if (command.focusScore() == null
+        || command.focusScore() < MIN_FOCUS_SCORE
+        || command.focusScore() > MAX_FOCUS_SCORE) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    validateDistractions(command.distractions());
+    validateOptionalTextLength(command.otherDistraction());
+    validateOptionalTextLength(command.note());
+  }
+
+  private static void validateDistractions(List<FocusDistractionCode> distractions) {
+    if (distractions == null) {
+      return;
+    }
+    Set<FocusDistractionCode> seen = EnumSet.noneOf(FocusDistractionCode.class);
+    for (FocusDistractionCode code : distractions) {
+      if (code == null || !seen.add(code)) {
+        throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+      }
+    }
+  }
+
+  private static void validateOptionalTextLength(String text) {
+    if (text != null && text.codePointCount(0, text.length()) > MAX_TEXT_LENGTH) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  private static String normalizeOptionalText(String text) {
+    if (text == null) {
+      return null;
+    }
+    String trimmed = text.strip();
+    return trimmed.isEmpty() ? null : trimmed;
+  }
+}

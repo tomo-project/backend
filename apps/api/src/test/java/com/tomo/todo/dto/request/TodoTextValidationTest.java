@@ -3,10 +3,12 @@ package com.tomo.todo.dto.request;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.tomo.todo.entity.TodoPriority;
+import com.tomo.todo.service.command.UpdateTodoCommand;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
 import jakarta.validation.ValidatorFactory;
 import java.time.LocalDate;
+import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -22,9 +24,15 @@ class TodoTextValidationTest {
     TodoCreateRequest create =
         new TodoCreateRequest(
             title, category, TodoPriority.HIGH, LocalDate.of(2026, 11, 30), 1, null);
-    TodoUpdateRequest update = new TodoUpdateRequest();
-    update.setTitle(title);
-    update.setName(category);
+    TodoUpdateRequest update =
+        new TodoUpdateRequest(
+            title,
+            category,
+            null,
+            null,
+            null,
+            null,
+            Set.of(UpdateTodoCommand.Field.TITLE, UpdateTodoCommand.Field.CATEGORY));
 
     try (ValidatorFactory factory = Validation.buildDefaultValidatorFactory()) {
       Validator validator = factory.getValidator();

@@ -15,6 +15,7 @@ import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.model.FocusSessionDetailSummary;
 import com.tomo.focus.service.model.FocusSessionPeriod;
+import com.tomo.focus.service.model.FocusSessionReflectionAccess;
 import com.tomo.focus.service.model.FocusSessionSummaryItem;
 import com.tomo.focus.service.model.FocusSessionSummaryPage;
 import com.tomo.focus.service.query.FocusSessionListQuery;
@@ -38,7 +39,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** 종료된 집중 세션 목록과 통계를 조회한다. */
 @Service
-public class FocusQueryService {
+public class FocusQueryService implements FocusReflectionSessionQueryService {
   /** 기본 페이지 번호. */
   public static final int DEFAULT_PAGE = 0;
 
@@ -74,6 +75,35 @@ public class FocusQueryService {
     this.focusRoundRepository = focusRoundRepository;
     this.focusIntervalRepository = focusIntervalRepository;
     this.clock = clock;
+  }
+
+  /**
+   * 회고를 작성할 집중 세션의 존재, 소유권 및 종료 상태를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @return 존재하는 집중 세션의 회고 작성 가능 여부
+   * @throws BusinessException 인증 정보가 없거나, sessionId가 비어 있거나, 집중 세션이 존재하지 않거나, 본인 세션이 아직 종료되지 않은 경우
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public FocusSessionReflectionAccess getSessionForReflection(String userId, String sessionId) {
+    validateUserId(userId);
+    if (sessionId == null || sessionId.isBlank()) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+
+    FocusSession session =
+        focusSessionRepository
+            .findById(sessionId)
+            .orElseThrow(() -> new BusinessException(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
+    if (!session.getUserId().equals(userId)) {
+      return FocusSessionReflectionAccess.FORBIDDEN;
+    }
+    if (!session.getStatus().isTerminal()) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_NOT_COMPLETED);
+    }
+    return FocusSessionReflectionAccess.AVAILABLE;
   }
 
   /**
