@@ -235,6 +235,48 @@ class FocusStatusCommandServiceTest {
   }
 
   @Test
+  @DisplayName("연장 집중 종료 시 기존 완료 시각을 유지하고 세션을 완료한다")
+  void completesExtendedFocusWithoutRewritingFocusCompletedAt() {
+    LocalDateTime completedAt = STARTED_AT.plusSeconds(10);
+    FocusSession focusingSession = session(FocusSessionStatus.FOCUSING, STARTED_AT, 0);
+    FocusSession awaitingSession = session(FocusSessionStatus.AWAITING_EXTENSION, STARTED_AT, 0);
+    FocusSession completedSession = session(FocusSessionStatus.COMPLETED, STARTED_AT, 0);
+    FocusSession completedVersionedSession = session(FocusSessionStatus.COMPLETED, STARTED_AT, 1);
+    FocusRound extendedRound = round(3, 10, 300, STARTED_AT, null);
+    FocusRound endedRound = round(3, 10, 300, STARTED_AT, completedAt);
+    FocusInterval openFocus = interval(FocusIntervalKind.FOCUS, STARTED_AT, null);
+    FocusInterval closedFocus = interval(FocusIntervalKind.FOCUS, STARTED_AT, completedAt);
+    prepare(focusingSession, extendedRound, openFocus);
+    when(focusIntervalRepository.closeOpenInterval(1L, completedAt)).thenReturn(1);
+    when(focusIntervalRepository.findById(1L)).thenReturn(Optional.of(closedFocus));
+    when(focusRoundRepository.markEnded(3L, completedAt)).thenReturn(1);
+    when(focusRoundRepository.findById(3L)).thenReturn(Optional.of(endedRound));
+    when(focusSessionRepository.updateStatus(
+            SESSION_ID, FocusSessionStatus.AWAITING_EXTENSION, completedAt))
+        .thenReturn(1);
+    when(focusSessionRepository.updateStatus(SESSION_ID, FocusSessionStatus.COMPLETED, completedAt))
+        .thenReturn(1);
+    when(focusSessionRepository.incrementEventVersion(SESSION_ID)).thenReturn(1);
+    when(focusSessionRepository.findByIdForUpdate(SESSION_ID))
+        .thenReturn(
+            Optional.of(focusingSession),
+            Optional.of(awaitingSession),
+            Optional.of(completedSession),
+            Optional.of(completedVersionedSession));
+
+    FocusSessionStatusChangeOutcome outcome =
+        service.changeStatus(
+            new ChangeFocusSessionStatusCommand(USER_ID, SESSION_ID, FocusSessionAction.COMPLETE));
+
+    assertThat(outcome.result().previousStatus()).isEqualTo(FocusSessionStatus.AWAITING_EXTENSION);
+    assertThat(outcome.result().status()).isEqualTo(FocusSessionStatus.COMPLETED);
+    verify(focusRoundRepository, never()).markFocusCompleted(anyLong(), any());
+    verify(focusSessionRepository)
+        .updateStatus(SESSION_ID, FocusSessionStatus.AWAITING_EXTENSION, completedAt);
+    verify(outboxPublisher).publish(completedVersionedSession, completedAt);
+  }
+
+  @Test
   @DisplayName("마지막 기본 집중이 끝난 세션은 같은 회차에 연장 시간을 더하고 FOCUS를 다시 시작한다")
   void extendsLastRoundAndPublishesOutbox() {
     LocalDateTime changedAt = STARTED_AT.plusSeconds(10);

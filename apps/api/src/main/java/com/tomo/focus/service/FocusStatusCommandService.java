@@ -281,7 +281,9 @@ public class FocusStatusCommandService {
 
       closeInterval(open, intervals, phaseEndsAt);
       if (expectedKind == FocusIntervalKind.FOCUS) {
-        round = completeRoundFocus(round, rounds, phaseEndsAt);
+        if (round.getFocusCompletedAt() == null) {
+          round = completeRoundFocus(round, rounds, phaseEndsAt);
+        }
         if (round.getRoundNo() == session.getRepeatCount()) {
           endRound(round, rounds, phaseEndsAt);
           session = updateStatus(session, FocusSessionStatus.AWAITING_EXTENSION, phaseEndsAt);

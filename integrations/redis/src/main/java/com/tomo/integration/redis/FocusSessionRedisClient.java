@@ -11,33 +11,33 @@ import org.springframework.stereotype.Component;
 public class FocusSessionRedisClient {
   private static final String SYNC_SCRIPT =
       """
-      local old = redis.call('GET', KEYS[4])
-      if old then
-        if string.len(old) > string.len(ARGV[1]) then return 0 end
-        if string.len(old) == string.len(ARGV[1]) and old > ARGV[1] then return 0 end
-      end
-      redis.call('SET', KEYS[4], ARGV[1])
-      redis.call('HSET', KEYS[1], 'users_id', ARGV[2], 'last_seen_at', ARGV[3],
-          'recovery_deadline_at', ARGV[4], 'event_version', ARGV[1])
-      redis.call('HDEL', KEYS[1], 'disconnected_at')
-      redis.call('ZADD', KEYS[2], ARGV[5], ARGV[6])
-      redis.call('ZADD', KEYS[3], ARGV[4], ARGV[6])
-      return 1
-      """;
+                    local old = redis.call('GET', KEYS[4])
+                    if old then
+                      if string.len(old) > string.len(ARGV[1]) then return 0 end
+                      if string.len(old) == string.len(ARGV[1]) and old > ARGV[1] then return 0 end
+                    end
+                    redis.call('SET', KEYS[4], ARGV[1])
+                    redis.call('HSET', KEYS[1], 'users_id', ARGV[2], 'last_seen_at', ARGV[3],
+                        'recovery_deadline_at', ARGV[4], 'event_version', ARGV[1])
+                    redis.call('HDEL', KEYS[1], 'disconnected_at')
+                    redis.call('ZADD', KEYS[2], ARGV[4], ARGV[6])
+                    redis.call('ZADD', KEYS[3], ARGV[5], ARGV[6])
+                    return 1
+                    """;
 
   private static final String DELETE_SCRIPT =
       """
-      local old = redis.call('GET', KEYS[4])
-      if old then
-        if string.len(old) > string.len(ARGV[1]) then return 0 end
-        if string.len(old) == string.len(ARGV[1]) and old > ARGV[1] then return 0 end
-      end
-      redis.call('SET', KEYS[4], ARGV[1])
-      redis.call('DEL', KEYS[1])
-      redis.call('ZREM', KEYS[2], ARGV[2])
-      redis.call('ZREM', KEYS[3], ARGV[2])
-      return 1
-      """;
+                    local old = redis.call('GET', KEYS[4])
+                    if old then
+                      if string.len(old) > string.len(ARGV[1]) then return 0 end
+                      if string.len(old) == string.len(ARGV[1]) and old > ARGV[1] then return 0 end
+                    end
+                    redis.call('SET', KEYS[4], ARGV[1])
+                    redis.call('DEL', KEYS[1])
+                    redis.call('ZREM', KEYS[2], ARGV[2])
+                    redis.call('ZREM', KEYS[3], ARGV[2])
+                    return 1
+                    """;
 
   private static final DefaultRedisScript<Long> SYNC =
       new DefaultRedisScript<>(SYNC_SCRIPT, Long.class);
