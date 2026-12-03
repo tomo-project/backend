@@ -7,10 +7,12 @@ import com.tomo.focus.entity.FocusIntervalKind;
 import com.tomo.focus.entity.FocusRound;
 import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
+import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.repository.FocusIntervalRepository;
 import com.tomo.focus.repository.FocusReflectionNoteProjection;
 import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
+import com.tomo.focus.service.model.FocusSessionDetailSummary;
 import com.tomo.focus.service.model.FocusSessionPeriod;
 import com.tomo.focus.service.model.FocusSessionSummaryItem;
 import com.tomo.focus.service.model.FocusSessionSummaryPage;
@@ -27,6 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -45,6 +48,8 @@ public class FocusQueryService {
   private static final ZoneId KST_ZONE = ZoneId.of("Asia/Seoul");
   private static final List<FocusSessionStatus> TERMINAL_STATUSES =
       List.of(FocusSessionStatus.COMPLETED, FocusSessionStatus.STOPPED);
+  private static final Pattern SESSION_ID_PATTERN =
+      Pattern.compile("^session_[A-Za-z0-9_-]{1,35}$");
 
   private final FocusSessionRepository focusSessionRepository;
   private final FocusRoundRepository focusRoundRepository;
@@ -139,6 +144,64 @@ public class FocusQueryService {
         items, resolvedPage, resolvedSize, sessionPage.getTotalElements());
   }
 
+  /**
+   * 인증된 사용자의 종료된 집중 세션 단건 상세 결과를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 조회할 집중 세션 ID
+   * @return To-do 제목 결합 전의 집중 세션 상세 조회 결과
+   * @throws BusinessException sessionId 형식이 잘못되었거나, 세션이 없거나, 접근 권한이 없거나, 아직 종료되지 않은 경우
+   */
+  @Transactional(readOnly = true)
+  public FocusSessionDetailSummary getSessionDetail(String userId, String sessionId) {
+    if (userId == null || userId.isBlank()) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    validateSessionId(sessionId);
+
+    FocusSession session =
+        focusSessionRepository
+            .findById(sessionId)
+            .orElseThrow(() -> new BusinessException(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
+    if (!session.getUserId().equals(userId)) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_RECORD_VIEW_FORBIDDEN);
+    }
+    if (!session.getStatus().isTerminal()) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_RECORD_NOT_READY);
+    }
+
+    List<FocusRound> rounds = focusRoundRepository.findAllBySessionIdOrderByRoundNoAsc(sessionId);
+    List<Long> roundIds = rounds.stream().map(FocusRound::getId).toList();
+    List<FocusInterval> intervals =
+        roundIds.isEmpty()
+            ? List.of()
+            : focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(roundIds);
+
+    int completedRoundCount =
+        (int) rounds.stream().filter(round -> round.getFocusCompletedAt() != null).count();
+    IntervalTotals totals = calculateIntervalTotals(intervals);
+
+    return new FocusSessionDetailSummary(
+        session.getId(),
+        session.getStatus(),
+        session.getFocusSeconds() / SECONDS_PER_MINUTE,
+        session.getBreakSeconds() / SECONDS_PER_MINUTE,
+        session.getRepeatCount(),
+        completedRoundCount,
+        totals.focusMinutes(),
+        totals.pausedMinutes(),
+        totals.breakMinutes(),
+        session.getTodoId(),
+        session.getStartedAt().atOffset(ZoneOffset.UTC),
+        session.getUpdatedAt().atOffset(ZoneOffset.UTC));
+  }
+
+  private void validateSessionId(String sessionId) {
+    if (sessionId == null || !SESSION_ID_PATTERN.matcher(sessionId).matches()) {
+      throw new BusinessException(FocusErrorCode.INVALID_SESSION_ID);
+    }
+  }
+
   private void validateListQuery(FocusSessionListQuery query) {
     if (query == null
         || query.userId() == null
@@ -219,4 +282,31 @@ public class FocusQueryService {
     }
     return (int) (totalFocusSeconds / SECONDS_PER_MINUTE);
   }
+
+  private IntervalTotals calculateIntervalTotals(List<FocusInterval> intervals) {
+    long totalFocusSeconds = 0L;
+    long totalPausedSeconds = 0L;
+    long totalBreakSeconds = 0L;
+    for (FocusInterval interval : intervals) {
+      if (interval.getEndedAt() == null) {
+        continue;
+      }
+      long elapsedSeconds =
+          Duration.between(interval.getStartedAt(), interval.getEndedAt()).getSeconds();
+      if (elapsedSeconds <= 0L) {
+        continue;
+      }
+      switch (interval.getKind()) {
+        case FOCUS -> totalFocusSeconds += elapsedSeconds;
+        case PAUSE -> totalPausedSeconds += elapsedSeconds;
+        case BREAK -> totalBreakSeconds += elapsedSeconds;
+      }
+    }
+    return new IntervalTotals(
+        (int) (totalFocusSeconds / SECONDS_PER_MINUTE),
+        (int) (totalPausedSeconds / SECONDS_PER_MINUTE),
+        (int) (totalBreakSeconds / SECONDS_PER_MINUTE));
+  }
+
+  private record IntervalTotals(int focusMinutes, int pausedMinutes, int breakMinutes) {}
 }

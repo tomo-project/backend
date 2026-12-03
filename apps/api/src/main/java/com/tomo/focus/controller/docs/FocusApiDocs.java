@@ -8,6 +8,7 @@ import com.tomo.focus.dto.request.FocusSessionStartRequest;
 import com.tomo.focus.dto.request.FocusSessionStatusUpdateRequest;
 import com.tomo.focus.dto.request.FocusSessionTodoLinkRequest;
 import com.tomo.focus.dto.response.FocusSessionActiveResponse;
+import com.tomo.focus.dto.response.FocusSessionDetailResponse;
 import com.tomo.focus.dto.response.FocusSessionListResponse;
 import com.tomo.focus.dto.response.FocusSessionStartResponse;
 import com.tomo.focus.dto.response.FocusSessionStatusUpdateResponse;
@@ -385,6 +386,234 @@ public interface FocusApiDocs {
       @Parameter(description = "페이지 번호 (0부터 시작, 기본값 0)", example = "0", required = false)
           Integer page,
       @Parameter(description = "페이지 크기 (기본값 20)", example = "20", required = false) Integer size,
+      @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 인증된 사용자의 종료된 집중 세션 상세 결과를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @param request HTTP 요청
+   * @return 집중 세션 상세 조회 응답
+   */
+  @Operation(
+      summary = "집중 세션 상세 조회",
+      description =
+          """
+          Access Token으로 인증된 사용자 본인의 종료된 집중 세션 상세 결과를 조회합니다.
+
+          ### 요청 방법
+          - `GET /api/v1/focus-sessions/sessionList/{sessionId}`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - Query Parameter와 Request Body는 없습니다.
+
+          ### Path Parameter 및 검증 규칙
+          - `sessionId` (필수): `session_` 접두사와 영숫자·`_`·`-`로 구성된 최대 43자 문자열이어야 합니다. 형식이 올바르지 않으면 `400 INVALID_SESSION_ID`를 반환합니다.
+          - 대상 세션이 존재하지 않으면 `404 FOCUS_SESSION_NOT_FOUND`를 반환합니다.
+          - 본인 소유가 아닌 세션은 `403 FOCUS_SESSION_RECORD_VIEW_FORBIDDEN`을 반환합니다.
+          - 아직 종료되지 않은 세션(`FOCUSING`, `PAUSED`, `RESTING`, `AWAITING_EXTENSION`)은 `409 FOCUS_SESSION_RECORD_NOT_READY`를 반환합니다.
+
+          ### 조회 및 계산 기준
+          - 종료 상태(`COMPLETED`, `STOPPED`)의 세션만 조회할 수 있습니다.
+          - `currentCount`는 집중을 끝까지 완료한 뽀모도로 회차 수(`focus_completed_at`이 기록된 회차 수)를 반환합니다. 집중 도중 중단된 회차는 완료 횟수에 포함하지 않습니다.
+          - `totalFocusMinutes`, `totalPausedMinutes`, `totalBreakMinutes`는 각각 닫힌 `FOCUS`(연장 포함), `PAUSE`, `BREAK` 시간 구간의 합계를 분 단위로 내림 계산합니다.
+          - `todoTitle`은 연결된 To-do 제목을 반환하며, Soft Delete된 To-do도 삭제 이전 제목을 유지합니다. 연결된 To-do가 없으면 `null`을 반환합니다.
+          - `endedAt`은 세션이 `COMPLETED` 또는 `STOPPED` 상태로 최종 전환된 시각(`focus_sessions.updated_at`)을 반환합니다.
+          - 날짜·시간은 ISO 8601 형식으로 반환하며 서버 저장 기준은 UTC입니다.
+
+          ### 오류 응답
+          - `400 INVALID_SESSION_ID`: `sessionId`가 올바르지 않거나 유효한 ID 형식이 아닌 경우
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `403 FOCUS_SESSION_RECORD_VIEW_FORBIDDEN`: 다른 사용자의 집중 세션 결과를 조회하려는 경우
+          - `404 FOCUS_SESSION_NOT_FOUND`: 요청한 집중 세션이 존재하지 않는 경우
+          - `409 FOCUS_SESSION_RECORD_NOT_READY`: 집중 세션이 아직 종료되지 않아 결과를 조회할 수 없는 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "집중 세션 상세 조회 성공",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples =
+                    @ExampleObject(
+                        name = "집중 세션 상세 조회 성공",
+                        value =
+                            """
+                            {
+                              "success": true,
+                              "data": {
+                                "sessionId": "session_01J9ABCDEF",
+                                "status": "COMPLETED",
+                                "focusMinutes": 25,
+                                "breakMinutes": 5,
+                                "repeatCount": 4,
+                                "currentCount": 4,
+                                "totalFocusMinutes": 100,
+                                "totalPausedMinutes": 10,
+                                "totalBreakMinutes": 15,
+                                "todoTitle": "API 명세서 작성",
+                                "startedAt": "2026-10-06T01:00:00Z",
+                                "endedAt": "2026-10-06T03:05:00Z"
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T03:05:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "400",
+        description = "sessionId 형식이 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INVALID_SESSION_ID",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_SESSION_ID",
+                                "message": "sessionId가 올바르지 않거나 유효한 ID 형식이 아닙니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T03:05:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token이 없거나 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INVALID_ACCESS_TOKEN",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T03:05:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "다른 사용자의 집중 세션 결과를 조회할 권한이 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "FOCUS_SESSION_RECORD_VIEW_FORBIDDEN",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "FOCUS_SESSION_RECORD_VIEW_FORBIDDEN",
+                                "message": "다른 사용자의 집중 세션 결과를 조회할 수 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T03:05:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "404",
+        description = "요청한 집중 세션이 존재하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "FOCUS_SESSION_NOT_FOUND",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "FOCUS_SESSION_NOT_FOUND",
+                                "message": "요청한 집중 세션이 존재하지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T03:05:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "409",
+        description = "집중 세션이 종료되지 않아 결과를 조회할 수 없음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "FOCUS_SESSION_RECORD_NOT_READY",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "FOCUS_SESSION_RECORD_NOT_READY",
+                                "message": "집중 세션이 종료되지 않아 결과를 조회할 수 없습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T03:05:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INTERNAL_SERVER_ERROR",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-06T03:05:00Z"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<FocusSessionDetailResponse> getFocusSessionDetail(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "집중 세션 ID", example = "session_01J9ABCDEF", required = true)
+          String sessionId,
       @Parameter(hidden = true) HttpServletRequest request);
 
   /**

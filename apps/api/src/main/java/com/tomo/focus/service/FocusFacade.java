@@ -9,6 +9,8 @@ import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionDetailResult;
+import com.tomo.focus.service.model.FocusSessionDetailSummary;
 import com.tomo.focus.service.model.FocusSessionListItemResult;
 import com.tomo.focus.service.model.FocusSessionListResult;
 import com.tomo.focus.service.model.FocusSessionResult;
@@ -123,6 +125,43 @@ public class FocusFacade {
 
     return new FocusSessionListResult(
         items, summaryPage.page(), summaryPage.size(), summaryPage.totalElements());
+  }
+
+  /**
+   * 인증된 사용자의 종료된 집중 세션 상세 정보를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 조회할 집중 세션 ID
+   * @return To-do 제목이 결합된 집중 세션 상세 조회 결과
+   * @throws BusinessException 인증 정보가 없거나 sessionId·권한·종료 상태 검증에 실패한 경우
+   */
+  @Transactional(readOnly = true)
+  public FocusSessionDetailResult getSessionDetail(String userId, String sessionId) {
+    if (userId == null || userId.isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+
+    FocusSessionDetailSummary summary = focusQueryService.getSessionDetail(userId, sessionId);
+    String todoTitle =
+        summary.todoId() == null
+            ? null
+            : todoFocusQueryService
+                .findTodoTitlesByIds(userId, List.of(summary.todoId()))
+                .get(summary.todoId());
+
+    return new FocusSessionDetailResult(
+        summary.sessionId(),
+        summary.status(),
+        summary.focusMinutes(),
+        summary.breakMinutes(),
+        summary.repeatCount(),
+        summary.currentCount(),
+        summary.totalFocusMinutes(),
+        summary.totalPausedMinutes(),
+        summary.totalBreakMinutes(),
+        todoTitle,
+        summary.startedAt(),
+        summary.endedAt());
   }
 
   /**

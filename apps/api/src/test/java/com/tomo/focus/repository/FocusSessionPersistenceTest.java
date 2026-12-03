@@ -1,8 +1,10 @@
 package com.tomo.focus.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomo.common.exception.BusinessException;
 import com.tomo.focus.entity.FocusInterval;
 import com.tomo.focus.entity.FocusIntervalKind;
 import com.tomo.focus.entity.FocusRound;
@@ -10,12 +12,14 @@ import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionOutbox;
 import com.tomo.focus.entity.FocusSessionOutboxEventType;
 import com.tomo.focus.entity.FocusSessionStatus;
+import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.service.FocusCommandService;
 import com.tomo.focus.service.FocusQueryService;
 import com.tomo.focus.service.FocusSessionOutboxPublisher;
 import com.tomo.focus.service.FocusStatusCommandService;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionDetailSummary;
 import com.tomo.focus.service.model.FocusSessionPeriod;
 import com.tomo.focus.service.model.FocusSessionSummaryItem;
 import com.tomo.focus.service.model.FocusSessionSummaryPage;
@@ -564,6 +568,130 @@ class FocusSessionPersistenceTest {
     assertThat(todoTitles)
         .containsEntry(activeTodo.getId(), "API 명세서 작성")
         .containsEntry(deletedTodo.getId(), "삭제된 학습 할 일");
+  }
+
+  @Test
+  @DisplayName("집중 세션 상세 조회는 완료 회차 수와 집중·일시정지·휴식 합계를 계산하고 미종료 세션은 거부한다")
+  void queriesSessionDetailAndRejectsNonTerminalSession() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0);
+    User owner = persistActiveUser(startedAt);
+    Todo todo =
+        new Todo(
+            owner.getId(),
+            "API 명세서 작성",
+            "개발",
+            TodoPriority.HIGH,
+            LocalDate.of(2026, 10, 6),
+            60,
+            null,
+            startedAt);
+    entityManager.persist(todo);
+    entityManager.flush();
+
+    LocalDateTime stoppedAt = startedAt.plusMinutes(45);
+    FocusSession stoppedSession =
+        persistTerminalSession(
+            "session_detail_stopped",
+            owner.getId(),
+            todo.getId(),
+            FocusSessionStatus.STOPPED,
+            4,
+            1500,
+            300,
+            startedAt,
+            stoppedAt);
+    FocusRound completedRound =
+        persistRoundWithFocusCompletion(
+            stoppedSession.getId(),
+            1,
+            1500,
+            300,
+            startedAt,
+            startedAt.plusMinutes(25),
+            startedAt.plusMinutes(30));
+    FocusRound incompleteRound =
+        persistRoundWithFocusCompletion(
+            stoppedSession.getId(), 2, 1500, 300, startedAt.plusMinutes(30), null, stoppedAt);
+    persistInterval(
+        completedRound.getId(), FocusIntervalKind.FOCUS, startedAt, startedAt.plusMinutes(25));
+    persistInterval(
+        completedRound.getId(),
+        FocusIntervalKind.BREAK,
+        startedAt.plusMinutes(25),
+        startedAt.plusMinutes(30));
+    persistInterval(
+        incompleteRound.getId(),
+        FocusIntervalKind.FOCUS,
+        startedAt.plusMinutes(30),
+        startedAt.plusMinutes(40));
+    persistInterval(
+        incompleteRound.getId(),
+        FocusIntervalKind.PAUSE,
+        startedAt.plusMinutes(40),
+        startedAt.plusMinutes(45));
+
+    entityManager.persist(
+        new FocusSession(
+            "session_detail_active", owner.getId(), null, 4, 1500, 300, startedAt.plusHours(1)));
+    entityManager.flush();
+    entityManager.clear();
+
+    FocusQueryService focusQueryService =
+        new FocusQueryService(
+            focusSessionRepository,
+            focusRoundRepository,
+            focusIntervalRepository,
+            Clock.fixed(Instant.parse("2026-10-06T03:00:00Z"), ZoneOffset.UTC));
+
+    // when
+    FocusSessionDetailSummary detail =
+        focusQueryService.getSessionDetail(owner.getId(), "session_detail_stopped");
+    Throwable activeThrown =
+        catchThrowable(
+            () -> focusQueryService.getSessionDetail(owner.getId(), "session_detail_active"));
+
+    // then
+    assertThat(detail.sessionId()).isEqualTo("session_detail_stopped");
+    assertThat(detail.status()).isEqualTo(FocusSessionStatus.STOPPED);
+    assertThat(detail.focusMinutes()).isEqualTo(25);
+    assertThat(detail.breakMinutes()).isEqualTo(5);
+    assertThat(detail.repeatCount()).isEqualTo(4);
+    assertThat(detail.currentCount()).isEqualTo(1);
+    assertThat(detail.totalFocusMinutes()).isEqualTo(35);
+    assertThat(detail.totalPausedMinutes()).isEqualTo(5);
+    assertThat(detail.totalBreakMinutes()).isEqualTo(5);
+    assertThat(detail.todoId()).isEqualTo(todo.getId());
+    assertThat(detail.startedAt()).isEqualTo(OffsetDateTime.of(startedAt, ZoneOffset.UTC));
+    assertThat(detail.endedAt()).isEqualTo(OffsetDateTime.of(stoppedAt, ZoneOffset.UTC));
+    assertThat(activeThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_RECORD_NOT_READY));
+  }
+
+  private FocusRound persistRoundWithFocusCompletion(
+      String sessionId,
+      int roundNo,
+      int plannedFocusSeconds,
+      int plannedBreakSeconds,
+      LocalDateTime startedAt,
+      LocalDateTime focusCompletedAt,
+      LocalDateTime endedAt) {
+    FocusRound round =
+        persistRound(
+            sessionId, roundNo, plannedFocusSeconds, plannedBreakSeconds, startedAt, endedAt);
+    if (focusCompletedAt != null) {
+      entityManager
+          .createNativeQuery(
+              "UPDATE focus_rounds SET focus_completed_at = :completedAt WHERE round_id = :roundId")
+          .setParameter("completedAt", focusCompletedAt)
+          .setParameter("roundId", round.getId())
+          .executeUpdate();
+    }
+    return round;
   }
 
   private FocusSession persistTerminalSession(

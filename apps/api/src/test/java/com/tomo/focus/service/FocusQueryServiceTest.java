@@ -15,10 +15,12 @@ import com.tomo.focus.entity.FocusIntervalKind;
 import com.tomo.focus.entity.FocusRound;
 import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
+import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.repository.FocusIntervalRepository;
 import com.tomo.focus.repository.FocusReflectionNoteProjection;
 import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
+import com.tomo.focus.service.model.FocusSessionDetailSummary;
 import com.tomo.focus.service.model.FocusSessionPeriod;
 import com.tomo.focus.service.model.FocusSessionSummaryItem;
 import com.tomo.focus.service.model.FocusSessionSummaryPage;
@@ -30,6 +32,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -296,6 +299,247 @@ class FocusQueryServiceTest {
     verifyNoInteractions(focusSessionRepository, focusRoundRepository, focusIntervalRepository);
   }
 
+  @Test
+  @DisplayName("종료된 집중 세션 상세 조회 시 완료 회차 수와 집중·일시정지·휴식 합계 및 종료 시각을 계산한다")
+  void getsCompletedSessionDetailWithIntervalTotals() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0);
+    LocalDateTime completedAt = startedAt.plusMinutes(76);
+    FocusSession session =
+        createSession(
+            "session_01J9ABCDEF",
+            101L,
+            FocusSessionStatus.COMPLETED,
+            2,
+            1500,
+            300,
+            startedAt,
+            completedAt);
+    when(focusSessionRepository.findById("session_01J9ABCDEF")).thenReturn(Optional.of(session));
+
+    FocusRound round1 =
+        createRoundWithCompletion(
+            10L,
+            "session_01J9ABCDEF",
+            1,
+            startedAt,
+            startedAt.plusMinutes(25),
+            startedAt.plusMinutes(30));
+    FocusRound round2 =
+        createRoundWithCompletion(
+            11L,
+            "session_01J9ABCDEF",
+            2,
+            startedAt.plusMinutes(30),
+            startedAt.plusMinutes(60),
+            startedAt.plusMinutes(75));
+    when(focusRoundRepository.findAllBySessionIdOrderByRoundNoAsc("session_01J9ABCDEF"))
+        .thenReturn(List.of(round1, round2));
+
+    List<FocusInterval> intervals =
+        List.of(
+            createInterval(10L, FocusIntervalKind.FOCUS, startedAt, startedAt.plusMinutes(25)),
+            createInterval(
+                10L,
+                FocusIntervalKind.BREAK,
+                startedAt.plusMinutes(25),
+                startedAt.plusMinutes(30).plusSeconds(40)),
+            createInterval(
+                11L, FocusIntervalKind.FOCUS, startedAt.plusMinutes(30), startedAt.plusMinutes(55)),
+            createInterval(
+                11L,
+                FocusIntervalKind.PAUSE,
+                startedAt.plusMinutes(55),
+                startedAt.plusMinutes(60).plusSeconds(50)),
+            createInterval(
+                11L,
+                FocusIntervalKind.FOCUS,
+                startedAt.plusMinutes(60),
+                startedAt.plusMinutes(70).plusSeconds(59)));
+    when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(10L, 11L)))
+        .thenReturn(intervals);
+
+    // when
+    FocusSessionDetailSummary result = service.getSessionDetail(USER_ID, "session_01J9ABCDEF");
+
+    // then
+    assertThat(result.sessionId()).isEqualTo("session_01J9ABCDEF");
+    assertThat(result.status()).isEqualTo(FocusSessionStatus.COMPLETED);
+    assertThat(result.focusMinutes()).isEqualTo(25);
+    assertThat(result.breakMinutes()).isEqualTo(5);
+    assertThat(result.repeatCount()).isEqualTo(2);
+    assertThat(result.currentCount()).isEqualTo(2);
+    assertThat(result.totalFocusMinutes()).isEqualTo(60);
+    assertThat(result.totalPausedMinutes()).isEqualTo(5);
+    assertThat(result.totalBreakMinutes()).isEqualTo(5);
+    assertThat(result.todoId()).isEqualTo(101L);
+    assertThat(result.startedAt()).isEqualTo(OffsetDateTime.of(startedAt, ZoneOffset.UTC));
+    assertThat(result.endedAt()).isEqualTo(OffsetDateTime.of(completedAt, ZoneOffset.UTC));
+  }
+
+  @Test
+  @DisplayName("집중 도중 중단된 세션 상세 조회 시 미완료 회차는 currentCount에서 제외하고 순공시간은 유지한다")
+  void excludesIncompleteRoundFromCurrentCountWhenStopped() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0);
+    LocalDateTime stoppedAt = startedAt.plusMinutes(40);
+    FocusSession session =
+        createSession(
+            "session_stopped_01",
+            null,
+            FocusSessionStatus.STOPPED,
+            4,
+            1500,
+            300,
+            startedAt,
+            stoppedAt);
+    when(focusSessionRepository.findById("session_stopped_01")).thenReturn(Optional.of(session));
+
+    FocusRound completedRound =
+        createRoundWithCompletion(
+            20L,
+            "session_stopped_01",
+            1,
+            startedAt,
+            startedAt.plusMinutes(25),
+            startedAt.plusMinutes(30));
+    FocusRound stoppedRound =
+        createRoundWithCompletion(
+            21L, "session_stopped_01", 2, startedAt.plusMinutes(30), null, stoppedAt);
+    when(focusRoundRepository.findAllBySessionIdOrderByRoundNoAsc("session_stopped_01"))
+        .thenReturn(List.of(completedRound, stoppedRound));
+    when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(20L, 21L)))
+        .thenReturn(
+            List.of(
+                createInterval(20L, FocusIntervalKind.FOCUS, startedAt, startedAt.plusMinutes(25)),
+                createInterval(
+                    20L,
+                    FocusIntervalKind.BREAK,
+                    startedAt.plusMinutes(25),
+                    startedAt.plusMinutes(30)),
+                createInterval(
+                    21L,
+                    FocusIntervalKind.FOCUS,
+                    startedAt.plusMinutes(30),
+                    startedAt.plusMinutes(40))));
+
+    // when
+    FocusSessionDetailSummary result = service.getSessionDetail(USER_ID, "session_stopped_01");
+
+    // then
+    assertThat(result.status()).isEqualTo(FocusSessionStatus.STOPPED);
+    assertThat(result.repeatCount()).isEqualTo(4);
+    assertThat(result.currentCount()).isEqualTo(1);
+    assertThat(result.totalFocusMinutes()).isEqualTo(35);
+    assertThat(result.totalPausedMinutes()).isZero();
+    assertThat(result.totalBreakMinutes()).isEqualTo(5);
+    assertThat(result.todoId()).isNull();
+  }
+
+  @Test
+  @DisplayName("집중 세션 상세 조회 시 sessionId 형식이 올바르지 않으면 INVALID_SESSION_ID를 던진다")
+  void rejectsInvalidSessionIdFormatForDetail() {
+    // when
+    Throwable blankThrown = catchThrowable(() -> service.getSessionDetail(USER_ID, " "));
+    Throwable wrongPrefixThrown =
+        catchThrowable(() -> service.getSessionDetail(USER_ID, "invalid_1234"));
+    Throwable tooLongThrown =
+        catchThrowable(() -> service.getSessionDetail(USER_ID, "session_" + "a".repeat(36)));
+
+    // then
+    assertThat(blankThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(FocusErrorCode.INVALID_SESSION_ID));
+    assertThat(wrongPrefixThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(FocusErrorCode.INVALID_SESSION_ID));
+    assertThat(tooLongThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(FocusErrorCode.INVALID_SESSION_ID));
+    verifyNoInteractions(focusSessionRepository, focusRoundRepository, focusIntervalRepository);
+  }
+
+  @Test
+  @DisplayName("집중 세션 상세 조회 시 세션이 없으면 FOCUS_SESSION_NOT_FOUND를 던진다")
+  void rejectsMissingSessionForDetail() {
+    // given
+    when(focusSessionRepository.findById("session_01J9ABCDEF")).thenReturn(Optional.empty());
+
+    // when
+    Throwable thrown =
+        catchThrowable(() -> service.getSessionDetail(USER_ID, "session_01J9ABCDEF"));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("다른 사용자의 집중 세션 상세 조회는 FOCUS_SESSION_RECORD_VIEW_FORBIDDEN을 던진다")
+  void rejectsOtherUsersSessionForDetail() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0);
+    FocusSession otherSession =
+        new FocusSession("session_01J9ABCDEF", "other-user", null, 4, 1500, 300, startedAt);
+    when(focusSessionRepository.findById("session_01J9ABCDEF"))
+        .thenReturn(Optional.of(otherSession));
+
+    // when
+    Throwable thrown =
+        catchThrowable(() -> service.getSessionDetail(USER_ID, "session_01J9ABCDEF"));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_RECORD_VIEW_FORBIDDEN));
+    verifyNoInteractions(focusRoundRepository, focusIntervalRepository);
+  }
+
+  @Test
+  @DisplayName("종료되지 않은 집중 세션의 상세 조회는 FOCUS_SESSION_RECORD_NOT_READY를 던진다")
+  void rejectsNonTerminalSessionForDetail() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0);
+    FocusSession awaitingSession =
+        createSession(
+            "session_01J9ABCDEF",
+            null,
+            FocusSessionStatus.AWAITING_EXTENSION,
+            4,
+            1500,
+            300,
+            startedAt,
+            startedAt.plusMinutes(100));
+    when(focusSessionRepository.findById("session_01J9ABCDEF"))
+        .thenReturn(Optional.of(awaitingSession));
+
+    // when
+    Throwable thrown =
+        catchThrowable(() -> service.getSessionDetail(USER_ID, "session_01J9ABCDEF"));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_RECORD_NOT_READY));
+    verifyNoInteractions(focusRoundRepository, focusIntervalRepository);
+  }
+
   private FocusSession createSession(
       String sessionId,
       Long todoId,
@@ -318,6 +562,18 @@ class FocusQueryServiceTest {
     FocusRound round = new FocusRound(sessionId, roundNo, 1500, 300, startedAt);
     ReflectionTestUtils.setField(round, "id", roundId);
     ReflectionTestUtils.setField(round, "endedAt", endedAt);
+    return round;
+  }
+
+  private FocusRound createRoundWithCompletion(
+      Long roundId,
+      String sessionId,
+      int roundNo,
+      LocalDateTime startedAt,
+      LocalDateTime focusCompletedAt,
+      LocalDateTime endedAt) {
+    FocusRound round = createRound(roundId, sessionId, roundNo, startedAt, endedAt);
+    ReflectionTestUtils.setField(round, "focusCompletedAt", focusCompletedAt);
     return round;
   }
 

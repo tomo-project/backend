@@ -15,6 +15,8 @@ import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionDetailResult;
+import com.tomo.focus.service.model.FocusSessionDetailSummary;
 import com.tomo.focus.service.model.FocusSessionListResult;
 import com.tomo.focus.service.model.FocusSessionPeriod;
 import com.tomo.focus.service.model.FocusSessionResult;
@@ -183,6 +185,89 @@ class FocusFacadeTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
     assertThat(blankUserThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(focusQueryService, todoFocusQueryService);
+  }
+
+  @Test
+  @DisplayName("집중 세션 상세 조회 시 연결된 To-do 제목을 결합해 반환한다")
+  void mergesTodoTitleIntoSessionDetail() {
+    // given
+    OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-06T01:00:00Z");
+    OffsetDateTime endedAt = OffsetDateTime.parse("2026-10-06T03:05:00Z");
+    when(focusQueryService.getSessionDetail(USER_ID, "session_01J9ABCDEF"))
+        .thenReturn(
+            new FocusSessionDetailSummary(
+                "session_01J9ABCDEF",
+                FocusSessionStatus.COMPLETED,
+                25,
+                5,
+                4,
+                4,
+                100,
+                10,
+                15,
+                10L,
+                startedAt,
+                endedAt));
+    when(todoFocusQueryService.findTodoTitlesByIds(USER_ID, List.of(10L)))
+        .thenReturn(Map.of(10L, "API 명세서 작성"));
+
+    // when
+    FocusSessionDetailResult result = focusFacade.getSessionDetail(USER_ID, "session_01J9ABCDEF");
+
+    // then
+    assertThat(result.sessionId()).isEqualTo("session_01J9ABCDEF");
+    assertThat(result.currentCount()).isEqualTo(4);
+    assertThat(result.totalFocusMinutes()).isEqualTo(100);
+    assertThat(result.totalPausedMinutes()).isEqualTo(10);
+    assertThat(result.totalBreakMinutes()).isEqualTo(15);
+    assertThat(result.todoTitle()).isEqualTo("API 명세서 작성");
+    verify(todoFocusQueryService).findTodoTitlesByIds(USER_ID, List.of(10L));
+  }
+
+  @Test
+  @DisplayName("연결된 To-do가 없는 세션 상세 조회는 To-do 조회 서비스를 호출하지 않는다")
+  void skipsTodoLookupWhenSessionDetailHasNoTodo() {
+    // given
+    OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-06T01:00:00Z");
+    OffsetDateTime endedAt = OffsetDateTime.parse("2026-10-06T01:30:00Z");
+    when(focusQueryService.getSessionDetail(USER_ID, "session_01J9ABCDEF"))
+        .thenReturn(
+            new FocusSessionDetailSummary(
+                "session_01J9ABCDEF",
+                FocusSessionStatus.STOPPED,
+                25,
+                5,
+                4,
+                1,
+                25,
+                0,
+                5,
+                null,
+                startedAt,
+                endedAt));
+
+    // when
+    FocusSessionDetailResult result = focusFacade.getSessionDetail(USER_ID, "session_01J9ABCDEF");
+
+    // then
+    assertThat(result.todoTitle()).isNull();
+    verifyNoInteractions(todoFocusQueryService);
+  }
+
+  @Test
+  @DisplayName("집중 세션 상세 조회 시 사용자 ID가 비어 있으면 INVALID_ACCESS_TOKEN을 던진다")
+  void rejectsBlankUserIdForSessionDetail() {
+    // when
+    Throwable thrown =
+        catchThrowable(() -> focusFacade.getSessionDetail(" ", "session_01J9ABCDEF"));
+
+    // then
+    assertThat(thrown)
         .isInstanceOfSatisfying(
             BusinessException.class,
             exception ->

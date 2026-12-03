@@ -9,6 +9,7 @@ import com.tomo.focus.dto.request.FocusSessionStartRequest;
 import com.tomo.focus.dto.request.FocusSessionStatusUpdateRequest;
 import com.tomo.focus.dto.request.FocusSessionTodoLinkRequest;
 import com.tomo.focus.dto.response.FocusSessionActiveResponse;
+import com.tomo.focus.dto.response.FocusSessionDetailResponse;
 import com.tomo.focus.dto.response.FocusSessionListResponse;
 import com.tomo.focus.dto.response.FocusSessionStartResponse;
 import com.tomo.focus.dto.response.FocusSessionStatusUpdateResponse;
@@ -18,6 +19,7 @@ import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
 import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionDetailResult;
 import com.tomo.focus.service.model.FocusSessionListResult;
 import com.tomo.focus.service.model.FocusSessionPeriod;
 import com.tomo.focus.service.model.FocusSessionResult;
@@ -96,6 +98,25 @@ public class FocusController implements FocusApiDocs {
     FocusSessionListResult result = focusFacade.getSessionList(query);
     LOG.debug("집중 세션 목록 조회 완료");
     return CommonResponse.success(FocusSessionListResponse.from(result), request.getRequestId());
+  }
+
+  /**
+   * 인증된 사용자의 종료된 집중 세션 상세 결과를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @param request HTTP 요청
+   * @return 집중 세션 상세 조회 응답
+   */
+  @Override
+  @GetMapping("/sessionList/{sessionId}")
+  public CommonResponse<FocusSessionDetailResponse> getFocusSessionDetail(
+      @AuthenticationPrincipal String userId,
+      @PathVariable String sessionId,
+      HttpServletRequest request) {
+    FocusSessionDetailResult result = focusFacade.getSessionDetail(userId, sessionId);
+    LOG.debug("집중 세션 상세 조회 완료");
+    return CommonResponse.success(FocusSessionDetailResponse.from(result), request.getRequestId());
   }
 
   /**

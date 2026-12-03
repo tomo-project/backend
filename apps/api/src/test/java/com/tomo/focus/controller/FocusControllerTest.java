@@ -25,6 +25,7 @@ import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionDetails;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionDetailResult;
 import com.tomo.focus.service.model.FocusSessionListItemResult;
 import com.tomo.focus.service.model.FocusSessionListResult;
 import com.tomo.focus.service.model.FocusSessionPeriod;
@@ -371,6 +372,152 @@ class FocusControllerTest {
   void rejectsMissingTokenForSessionList() throws Exception {
     // when
     ResultActions result = mockMvc.perform(get(PATH + "/sessionList").param("period", "WEEK"));
+
+    // then
+    result
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.error.code").value("INVALID_ACCESS_TOKEN"));
+    verifyNoInteractions(focusFacade);
+  }
+
+  @Test
+  @DisplayName("집중 세션 상세 조회 시 완료 회차·누적 시간·To-do 제목과 공통 메타데이터를 반환한다")
+  void getsFocusSessionDetail() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(focusFacade.getSessionDetail(USER_ID, "session_01J9ABCDEF"))
+        .thenReturn(
+            new FocusSessionDetailResult(
+                "session_01J9ABCDEF",
+                FocusSessionStatus.COMPLETED,
+                25,
+                5,
+                4,
+                4,
+                100,
+                10,
+                15,
+                "API 명세서 작성",
+                OffsetDateTime.parse("2026-10-06T01:00:00Z"),
+                OffsetDateTime.parse("2026-10-06T03:05:00Z")));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH + "/sessionList/session_01J9ABCDEF")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.sessionId").value("session_01J9ABCDEF"))
+        .andExpect(jsonPath("$.data.status").value("COMPLETED"))
+        .andExpect(jsonPath("$.data.focusMinutes").value(25))
+        .andExpect(jsonPath("$.data.breakMinutes").value(5))
+        .andExpect(jsonPath("$.data.repeatCount").value(4))
+        .andExpect(jsonPath("$.data.currentCount").value(4))
+        .andExpect(jsonPath("$.data.totalFocusMinutes").value(100))
+        .andExpect(jsonPath("$.data.totalPausedMinutes").value(10))
+        .andExpect(jsonPath("$.data.totalBreakMinutes").value(15))
+        .andExpect(jsonPath("$.data.todoTitle").value("API 명세서 작성"))
+        .andExpect(jsonPath("$.data.startedAt").value("2026-10-06T01:00:00Z"))
+        .andExpect(jsonPath("$.data.endedAt").value("2026-10-06T03:05:00Z"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    verify(focusFacade).getSessionDetail(USER_ID, "session_01J9ABCDEF");
+  }
+
+  @Test
+  @DisplayName("연결된 To-do가 없는 집중 세션 상세 조회는 todoTitle을 명시적으로 null로 반환한다")
+  void getsFocusSessionDetailWithNullTodoTitle() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(focusFacade.getSessionDetail(USER_ID, "session_01J9ABCDEF"))
+        .thenReturn(
+            new FocusSessionDetailResult(
+                "session_01J9ABCDEF",
+                FocusSessionStatus.STOPPED,
+                25,
+                5,
+                4,
+                0,
+                12,
+                0,
+                0,
+                null,
+                OffsetDateTime.parse("2026-10-06T01:00:00Z"),
+                OffsetDateTime.parse("2026-10-06T01:12:00Z")));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH + "/sessionList/session_01J9ABCDEF")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.currentCount").value(0))
+        .andExpect(jsonPath("$.data", hasKey("todoTitle")))
+        .andExpect(jsonPath("$.data.todoTitle").value(nullValue()));
+  }
+
+  @Test
+  @DisplayName("집중 세션 상세 조회 오류 코드는 400·403·404·409 상태와 커스텀 에러 코드로 응답한다")
+  void mapsFocusSessionDetailErrors() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(focusFacade.getSessionDetail(USER_ID, "invalid-id"))
+        .thenThrow(new BusinessException(FocusErrorCode.INVALID_SESSION_ID));
+    when(focusFacade.getSessionDetail(USER_ID, "session_forbidden"))
+        .thenThrow(new BusinessException(FocusErrorCode.FOCUS_SESSION_RECORD_VIEW_FORBIDDEN));
+    when(focusFacade.getSessionDetail(USER_ID, "session_missing"))
+        .thenThrow(new BusinessException(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
+    when(focusFacade.getSessionDetail(USER_ID, "session_active"))
+        .thenThrow(new BusinessException(FocusErrorCode.FOCUS_SESSION_RECORD_NOT_READY));
+
+    // when
+    ResultActions badRequestResult =
+        mockMvc.perform(
+            get(PATH + "/sessionList/invalid-id")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+    ResultActions forbiddenResult =
+        mockMvc.perform(
+            get(PATH + "/sessionList/session_forbidden")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+    ResultActions notFoundResult =
+        mockMvc.perform(
+            get(PATH + "/sessionList/session_missing")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+    ResultActions conflictResult =
+        mockMvc.perform(
+            get(PATH + "/sessionList/session_active")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    badRequestResult
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_SESSION_ID"));
+    forbiddenResult
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_RECORD_VIEW_FORBIDDEN"));
+    notFoundResult
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_NOT_FOUND"));
+    conflictResult
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_RECORD_NOT_READY"));
+  }
+
+  @Test
+  @DisplayName("집중 세션 상세 조회에 Access Token이 없으면 401 INVALID_ACCESS_TOKEN을 반환한다")
+  void rejectsMissingTokenForSessionDetail() throws Exception {
+    // when
+    ResultActions result = mockMvc.perform(get(PATH + "/sessionList/session_01J9ABCDEF"));
 
     // then
     result
