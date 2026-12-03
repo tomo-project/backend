@@ -25,6 +25,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -325,6 +326,54 @@ class TodoQueryServiceTest {
             BusinessException.class,
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(todoRepository);
+  }
+
+  @Test
+  @DisplayName("집중 세션용 To-do 제목 일괄 조회는 삭제 여부와 무관하게 본인 To-do ID별 제목을 반환한다")
+  void findsTodoTitlesByIds() {
+    // given
+    Todo activeTodo =
+        new Todo(
+            USER_ID,
+            "API 명세서 작성",
+            "개발",
+            TodoPriority.HIGH,
+            LocalDate.of(2026, 10, 13),
+            60,
+            null,
+            LocalDateTime.of(2026, 10, 13, 0, 0, 0));
+    ReflectionTestUtils.setField(activeTodo, "id", 1L);
+    Todo deletedTodo =
+        new Todo(
+            USER_ID,
+            "삭제된 할 일",
+            "개발",
+            TodoPriority.LOW,
+            LocalDate.of(2026, 10, 13),
+            30,
+            null,
+            LocalDateTime.of(2026, 10, 13, 0, 0, 0));
+    ReflectionTestUtils.setField(deletedTodo, "id", 2L);
+    ReflectionTestUtils.setField(deletedTodo, "deletedAt", LocalDateTime.of(2026, 10, 13, 2, 0, 0));
+    when(todoRepository.findAllByUserIdAndIdIn(USER_ID, List.of(1L, 2L)))
+        .thenReturn(List.of(activeTodo, deletedTodo));
+
+    // when
+    Map<Long, String> titles = service.findTodoTitlesByIds(USER_ID, List.of(1L, 2L));
+
+    // then
+    assertThat(titles).containsEntry(1L, "API 명세서 작성").containsEntry(2L, "삭제된 할 일");
+  }
+
+  @Test
+  @DisplayName("집중 세션용 To-do 제목 일괄 조회에서 ID 목록이 비어 있으면 저장소를 호출하지 않고 빈 맵을 반환한다")
+  void returnsEmptyMapWhenTodoIdsEmpty() {
+    // when
+    Map<Long, String> titles = service.findTodoTitlesByIds(USER_ID, List.of());
+
+    // then
+    assertThat(titles).isEmpty();
     verifyNoInteractions(todoRepository);
   }
 }

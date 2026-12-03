@@ -8,20 +8,29 @@ import static org.mockito.Mockito.when;
 
 import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
+import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionListResult;
+import com.tomo.focus.service.model.FocusSessionPeriod;
 import com.tomo.focus.service.model.FocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionSummaryItem;
+import com.tomo.focus.service.model.FocusSessionSummaryPage;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
+import com.tomo.focus.service.query.FocusSessionListQuery;
 import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.TodoFocusQueryService;
 import com.tomo.todo.service.model.TodoFocusAccess;
 import com.tomo.user.service.UserFocusSessionLockService;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -35,6 +44,7 @@ class FocusFacadeTest {
 
   @Mock private FocusCommandService focusCommandService;
   @Mock private FocusStatusCommandService focusStatusCommandService;
+  @Mock private FocusQueryService focusQueryService;
   @Mock private TodoFocusQueryService todoFocusQueryService;
   @Mock private UserFocusSessionLockService userFocusSessionLockService;
 
@@ -46,6 +56,7 @@ class FocusFacadeTest {
         new FocusFacade(
             focusCommandService,
             focusStatusCommandService,
+            focusQueryService,
             todoFocusQueryService,
             userFocusSessionLockService);
   }
@@ -78,6 +89,105 @@ class FocusFacadeTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
     verifyNoInteractions(focusStatusCommandService);
+  }
+
+  @Test
+  @DisplayName("집중 세션 목록 조회 시 연결된 To-do 제목을 일괄 조회해 결합한다")
+  void mergesTodoTitlesIntoSessionList() {
+    // given
+    FocusSessionListQuery query =
+        new FocusSessionListQuery(
+            USER_ID, FocusSessionPeriod.WEEK, LocalDate.of(2026, 10, 13), 0, 20);
+    OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-13T01:00:00Z");
+    OffsetDateTime endedAt = OffsetDateTime.parse("2026-10-13T02:55:00Z");
+    FocusSessionSummaryPage summaryPage =
+        new FocusSessionSummaryPage(
+            List.of(
+                new FocusSessionSummaryItem(
+                    "session_01",
+                    FocusSessionStatus.COMPLETED,
+                    25,
+                    5,
+                    4,
+                    100,
+                    10L,
+                    "집중이 잘 되었음",
+                    startedAt,
+                    endedAt),
+                new FocusSessionSummaryItem(
+                    "session_02",
+                    FocusSessionStatus.STOPPED,
+                    25,
+                    5,
+                    4,
+                    30,
+                    null,
+                    null,
+                    startedAt.minusHours(2),
+                    startedAt.minusHours(1))),
+            0,
+            20,
+            2);
+    when(focusQueryService.getSessionList(query)).thenReturn(summaryPage);
+    when(todoFocusQueryService.findTodoTitlesByIds(USER_ID, List.of(10L)))
+        .thenReturn(Map.of(10L, "API 명세서 작성"));
+
+    // when
+    FocusSessionListResult result = focusFacade.getSessionList(query);
+
+    // then
+    assertThat(result.page()).isZero();
+    assertThat(result.size()).isEqualTo(20);
+    assertThat(result.totalElements()).isEqualTo(2);
+    assertThat(result.sessions()).hasSize(2);
+    assertThat(result.sessions().get(0).todoTitle()).isEqualTo("API 명세서 작성");
+    assertThat(result.sessions().get(0).reflection()).isEqualTo("집중이 잘 되었음");
+    assertThat(result.sessions().get(1).todoTitle()).isNull();
+    assertThat(result.sessions().get(1).reflection()).isNull();
+    verify(todoFocusQueryService).findTodoTitlesByIds(USER_ID, List.of(10L));
+  }
+
+  @Test
+  @DisplayName("연결된 To-do가 없는 세션 목록 조회는 To-do 조회 서비스를 호출하지 않는다")
+  void skipsTodoLookupWhenNoTodoIdsPresent() {
+    // given
+    FocusSessionListQuery query =
+        new FocusSessionListQuery(
+            USER_ID, FocusSessionPeriod.DAY, LocalDate.of(2026, 10, 13), 0, 20);
+    when(focusQueryService.getSessionList(query))
+        .thenReturn(new FocusSessionSummaryPage(List.of(), 0, 20, 0));
+
+    // when
+    FocusSessionListResult result = focusFacade.getSessionList(query);
+
+    // then
+    assertThat(result.sessions()).isEmpty();
+    verifyNoInteractions(todoFocusQueryService);
+  }
+
+  @Test
+  @DisplayName("세션 목록 조회 조건이 null이거나 사용자 ID가 비어 있으면 예외를 던진다")
+  void rejectsInvalidSessionListQueryInFacade() {
+    // given
+    FocusSessionListQuery blankUserQuery =
+        new FocusSessionListQuery(" ", FocusSessionPeriod.DAY, LocalDate.of(2026, 10, 13), 0, 20);
+
+    // when
+    Throwable nullQueryThrown = catchThrowable(() -> focusFacade.getSessionList(null));
+    Throwable blankUserThrown = catchThrowable(() -> focusFacade.getSessionList(blankUserQuery));
+
+    // then
+    assertThat(nullQueryThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(blankUserThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    verifyNoInteractions(focusQueryService, todoFocusQueryService);
   }
 
   @Test

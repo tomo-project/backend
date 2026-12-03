@@ -4,6 +4,7 @@ import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
@@ -31,6 +32,15 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
    * @return 조건에 맞는 To-do
    */
   Optional<Todo> findByIdAndUserIdAndDeletedAtIsNull(Long id, String userId);
+
+  /**
+   * 사용자 소유의 To-do 목록을 ID 집합으로 일괄 조회한다. 과거 학습 기록 표시를 위해 소프트 삭제된 To-do도 포함한다.
+   *
+   * @param userId 소유자 식별자
+   * @param ids 조회할 To-do 식별자 목록
+   * @return 일치하는 To-do 목록
+   */
+  List<Todo> findAllByUserIdAndIdIn(String userId, Collection<Long> ids);
 
   /**
    * 소유자와 직전 수정 시각이 일치하고 삭제되지 않은 To-do의 정보를 갱신한다.

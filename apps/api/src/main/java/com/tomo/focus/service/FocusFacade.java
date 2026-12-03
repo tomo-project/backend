@@ -9,14 +9,22 @@ import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionListItemResult;
+import com.tomo.focus.service.model.FocusSessionListResult;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionStatusChangeOutcome;
 import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
+import com.tomo.focus.service.model.FocusSessionSummaryItem;
+import com.tomo.focus.service.model.FocusSessionSummaryPage;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
+import com.tomo.focus.service.query.FocusSessionListQuery;
 import com.tomo.todo.service.TodoFocusQueryService;
 import com.tomo.todo.service.model.TodoFocusAccess;
 import com.tomo.user.service.UserFocusSessionLockService;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class FocusFacade {
   private final FocusCommandService focusCommandService;
   private final FocusStatusCommandService focusStatusCommandService;
+  private final FocusQueryService focusQueryService;
   private final TodoFocusQueryService todoFocusQueryService;
   private final UserFocusSessionLockService userFocusSessionLockService;
 
@@ -33,19 +42,22 @@ public class FocusFacade {
    *
    * @param focusCommandService 집중 세션 생성 서비스
    * @param focusStatusCommandService 집중 세션 상태 변경 서비스
+   * @param focusQueryService 집중 세션 목록·기록 조회 서비스
    * @param todoFocusQueryService 집중 세션 연결용 To-do 조회 계약
    * @param userFocusSessionLockService 사용자별 집중 세션 요청 잠금 서비스
    */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
-      justification = "Spring이 관리하는 집중 세션 상태 변경 서비스를 주입받는다.")
+      justification = "Spring이 관리하는 집중 세션 조회·상태 변경 서비스를 주입받는다.")
   public FocusFacade(
       FocusCommandService focusCommandService,
       FocusStatusCommandService focusStatusCommandService,
+      FocusQueryService focusQueryService,
       TodoFocusQueryService todoFocusQueryService,
       UserFocusSessionLockService userFocusSessionLockService) {
     this.focusCommandService = focusCommandService;
     this.focusStatusCommandService = focusStatusCommandService;
+    this.focusQueryService = focusQueryService;
     this.todoFocusQueryService = todoFocusQueryService;
     this.userFocusSessionLockService = userFocusSessionLockService;
   }
@@ -62,6 +74,55 @@ public class FocusFacade {
       throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
     }
     return focusStatusCommandService.findActiveSession(userId);
+  }
+
+  /**
+   * 인증된 사용자의 기간 내 종료된 집중 세션 목록을 조회한다.
+   *
+   * @param query 집중 세션 목록 조회 조건
+   * @return To-do 제목이 결합된 집중 세션 목록 페이지 결과
+   * @throws BusinessException 인증 정보가 없거나 조회 조건·페이지 파라미터가 유효하지 않은 경우
+   */
+  @Transactional(readOnly = true)
+  public FocusSessionListResult getSessionList(FocusSessionListQuery query) {
+    if (query == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    if (query.userId() == null || query.userId().isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+
+    FocusSessionSummaryPage summaryPage = focusQueryService.getSessionList(query);
+    List<Long> todoIds =
+        summaryPage.items().stream()
+            .map(FocusSessionSummaryItem::todoId)
+            .filter(Objects::nonNull)
+            .distinct()
+            .toList();
+    Map<Long, String> todoTitleById =
+        todoIds.isEmpty()
+            ? Map.of()
+            : todoFocusQueryService.findTodoTitlesByIds(query.userId(), todoIds);
+
+    List<FocusSessionListItemResult> items =
+        summaryPage.items().stream()
+            .map(
+                item ->
+                    new FocusSessionListItemResult(
+                        item.sessionId(),
+                        item.status(),
+                        item.focusMinutes(),
+                        item.breakMinutes(),
+                        item.repeatCount(),
+                        item.totalFocusMinutes(),
+                        item.todoId() == null ? null : todoTitleById.get(item.todoId()),
+                        item.reflection(),
+                        item.startedAt(),
+                        item.endedAt()))
+            .toList();
+
+    return new FocusSessionListResult(
+        items, summaryPage.page(), summaryPage.size(), summaryPage.totalElements());
   }
 
   /**

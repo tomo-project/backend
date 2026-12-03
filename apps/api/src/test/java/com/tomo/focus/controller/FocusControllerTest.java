@@ -25,15 +25,21 @@ import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionDetails;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
+import com.tomo.focus.service.model.FocusSessionListItemResult;
+import com.tomo.focus.service.model.FocusSessionListResult;
+import com.tomo.focus.service.model.FocusSessionPeriod;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
+import com.tomo.focus.service.query.FocusSessionListQuery;
 import com.tomo.user.service.LoginSessionService;
 import io.jsonwebtoken.Jwts;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -203,6 +209,174 @@ class FocusControllerTest {
     result
         .andExpect(status().isForbidden())
         .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_VIEW_FORBIDDEN"));
+  }
+
+  @Test
+  @DisplayName("집중 세션 목록 조회 시 세션 목록과 페이지 정보를 반환하고 null 필드를 유지한다")
+  void getsFocusSessionList() throws Exception {
+    // given
+    String token = accessToken();
+    FocusSessionListQuery expectedQuery =
+        new FocusSessionListQuery(
+            USER_ID, FocusSessionPeriod.WEEK, LocalDate.of(2026, 10, 13), 0, 20);
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(focusFacade.getSessionList(expectedQuery))
+        .thenReturn(
+            new FocusSessionListResult(
+                List.of(
+                    new FocusSessionListItemResult(
+                        "session_01J9ABCDEF",
+                        FocusSessionStatus.COMPLETED,
+                        25,
+                        5,
+                        4,
+                        100,
+                        "API 명세서 작성",
+                        "집중이 잘 되었음",
+                        OffsetDateTime.parse("2026-10-13T01:00:00Z"),
+                        OffsetDateTime.parse("2026-10-13T02:55:00Z")),
+                    new FocusSessionListItemResult(
+                        "session_02J9ABCDEF",
+                        FocusSessionStatus.STOPPED,
+                        25,
+                        5,
+                        4,
+                        30,
+                        null,
+                        null,
+                        OffsetDateTime.parse("2026-10-12T01:00:00Z"),
+                        OffsetDateTime.parse("2026-10-12T01:30:00Z"))),
+                0,
+                20,
+                2));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH + "/sessionList")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("period", "WEEK")
+                .param("date", "2026-10-13")
+                .param("page", "0")
+                .param("size", "20"));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.session.length()").value(2))
+        .andExpect(jsonPath("$.data.session[0].sessionId").value("session_01J9ABCDEF"))
+        .andExpect(jsonPath("$.data.session[0].status").value("COMPLETED"))
+        .andExpect(jsonPath("$.data.session[0].focusMinutes").value(25))
+        .andExpect(jsonPath("$.data.session[0].breakMinutes").value(5))
+        .andExpect(jsonPath("$.data.session[0].repeatCount").value(4))
+        .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(100))
+        .andExpect(jsonPath("$.data.session[0].todoTitle").value("API 명세서 작성"))
+        .andExpect(jsonPath("$.data.session[0].reflection").value("집중이 잘 되었음"))
+        .andExpect(jsonPath("$.data.session[0].startedAt").value("2026-10-13T01:00:00Z"))
+        .andExpect(jsonPath("$.data.session[0].endedAt").value("2026-10-13T02:55:00Z"))
+        .andExpect(jsonPath("$.data.session[1]", hasKey("todoTitle")))
+        .andExpect(jsonPath("$.data.session[1].todoTitle").value(nullValue()))
+        .andExpect(jsonPath("$.data.session[1]", hasKey("reflection")))
+        .andExpect(jsonPath("$.data.session[1].reflection").value(nullValue()))
+        .andExpect(jsonPath("$.data.page").value(0))
+        .andExpect(jsonPath("$.data.size").value(20))
+        .andExpect(jsonPath("$.data.totalElements").value(2))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    verify(focusFacade).getSessionList(expectedQuery);
+  }
+
+  @Test
+  @DisplayName("집중 세션 목록 조회 결과가 비어 있어도 200 OK와 빈 배열을 반환한다")
+  void getsEmptyFocusSessionList() throws Exception {
+    // given
+    String token = accessToken();
+    FocusSessionListQuery expectedQuery =
+        new FocusSessionListQuery(USER_ID, FocusSessionPeriod.DAY, null, null, null);
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(focusFacade.getSessionList(expectedQuery))
+        .thenReturn(new FocusSessionListResult(List.of(), 0, 20, 0));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH + "/sessionList")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("period", "DAY"));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.session").isArray())
+        .andExpect(jsonPath("$.data.session.length()").value(0))
+        .andExpect(jsonPath("$.data.page").value(0))
+        .andExpect(jsonPath("$.data.size").value(20))
+        .andExpect(jsonPath("$.data.totalElements").value(0));
+    verify(focusFacade).getSessionList(expectedQuery);
+  }
+
+  @Test
+  @DisplayName("집중 세션 목록 조회 시 period가 누락되면 400 INVALID_REQUEST를 반환한다")
+  void rejectsMissingPeriodForSessionList() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH + "/sessionList").header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    verifyNoInteractions(focusFacade);
+  }
+
+  @Test
+  @DisplayName("집중 세션 목록 조회 시 period 또는 date 형식이 잘못되면 400 INVALID_REQUEST를 반환한다")
+  void rejectsInvalidPeriodOrDateForSessionList() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions invalidPeriodResult =
+        mockMvc.perform(
+            get(PATH + "/sessionList")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("period", "YEAR"));
+    ResultActions invalidDateResult =
+        mockMvc.perform(
+            get(PATH + "/sessionList")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("period", "DAY")
+                .param("date", "2026/10/13"));
+
+    // then
+    invalidPeriodResult
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    invalidDateResult
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    verifyNoInteractions(focusFacade);
+  }
+
+  @Test
+  @DisplayName("집중 세션 목록 조회에 Access Token이 없으면 401 INVALID_ACCESS_TOKEN을 반환한다")
+  void rejectsMissingTokenForSessionList() throws Exception {
+    // when
+    ResultActions result = mockMvc.perform(get(PATH + "/sessionList").param("period", "WEEK"));
+
+    // then
+    result
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.error.code").value("INVALID_ACCESS_TOKEN"));
+    verifyNoInteractions(focusFacade);
   }
 
   @Test

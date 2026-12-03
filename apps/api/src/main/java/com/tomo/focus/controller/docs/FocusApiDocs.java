@@ -8,9 +8,11 @@ import com.tomo.focus.dto.request.FocusSessionStartRequest;
 import com.tomo.focus.dto.request.FocusSessionStatusUpdateRequest;
 import com.tomo.focus.dto.request.FocusSessionTodoLinkRequest;
 import com.tomo.focus.dto.response.FocusSessionActiveResponse;
+import com.tomo.focus.dto.response.FocusSessionListResponse;
 import com.tomo.focus.dto.response.FocusSessionStartResponse;
 import com.tomo.focus.dto.response.FocusSessionStatusUpdateResponse;
 import com.tomo.focus.dto.response.FocusSessionTodoLinkResponse;
+import com.tomo.focus.service.model.FocusSessionPeriod;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -23,6 +25,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import java.time.LocalDate;
 import org.springframework.http.MediaType;
 
 /** 집중 세션 API 명세. */
@@ -192,6 +195,196 @@ public interface FocusApiDocs {
   })
   CommonResponse<FocusSessionActiveResponse> getActiveFocusSession(
       @Parameter(hidden = true) String userId,
+      @Parameter(hidden = true) HttpServletRequest request);
+
+  /**
+   * 인증된 사용자의 기간 내 종료된 집중 세션 목록을 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param period 조회 기간 단위 (DAY, WEEK, MONTH)
+   * @param date 조회할 기간에 포함되는 기준일 (미전달 시 오늘)
+   * @param page 페이지 번호(0부터 시작, 미전달 시 0)
+   * @param size 페이지 크기 (미전달 시 20)
+   * @param request HTTP 요청
+   * @return 집중 세션 목록 페이지 응답
+   */
+  @Operation(
+      summary = "집중 세션 목록 조회",
+      description =
+          """
+          Access Token으로 인증된 사용자의 기간 내 종료된 집중 세션 목록을 페이지네이션으로 조회합니다.
+
+          ### 요청 방법
+          - `GET /api/v1/focus-sessions/sessionList`
+          - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
+          - Request Body는 없습니다.
+
+          ### Query Parameter 및 검증 규칙
+          - `period` (필수): 조회 기간 단위이며 `DAY`(일), `WEEK`(주), `MONTH`(월) 중 하나여야 합니다.
+          - `date` (선택): 조회할 기간에 포함되는 기준일(`YYYY-MM-DD`, KST 기준). 미전달 시 서버 기준 오늘 날짜를 사용합니다.
+          - `page` (선택): 0부터 시작하는 페이지 번호. 미전달 시 `0`이며 음수는 허용하지 않습니다.
+          - `size` (선택): 페이지 크기. 미전달 시 `20`이며 `1` 이상의 정수여야 합니다.
+
+          ### 조회 및 계산 기준
+          - 종료된 상태(`COMPLETED`, `STOPPED`)의 본인 세션만 조회하며, 진행 중인 활성 세션은 `GET /api/v1/focus-sessions/active`에서 조회합니다.
+          - 기간 경계는 한국 표준시(`Asia/Seoul`) 기준 `startedAt`으로 계산합니다. `WEEK`는 기준일이 속한 월요일~일요일(ISO-8601)을 조회합니다.
+          - 정렬 순서는 최신 시작 시각 내림차순(`startedAt DESC`)입니다.
+          - `totalFocusMinutes`는 연장 집중을 포함한 닫힌 `FOCUS` 시간 구간의 합계를 분 단위로 내림 계산하며 `BREAK`와 `PAUSE`는 제외합니다.
+          - `todoTitle`은 연결된 To-do의 제목을 반환하며, 세션 종료 후 삭제된 To-do도 당시 제목을 유지합니다. 연결된 To-do가 없으면 `null`입니다.
+          - `reflection`은 세션에 작성된 한 줄 회고 내용이며 미작성 시 `null`입니다.
+          - `endedAt`은 세션이 `COMPLETED` 또는 `STOPPED` 상태로 최종 종료된 시각을 반환합니다.
+          - 날짜·시간은 ISO 8601 형식으로 반환하며 서버 저장 기준은 UTC입니다.
+
+          ### 오류 응답
+          - `400 INVALID_REQUEST`: `period` 누락·허용되지 않은 값, `date` 형식 오류, 음수 `page` 또는 0 이하 `size`
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
+      security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "집중 세션 목록 조회 성공",
+        useReturnTypeSchema = true,
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples = {
+                  @ExampleObject(
+                      name = "집중 세션 목록 있음",
+                      value =
+                          """
+                          {
+                            "success": true,
+                            "data": {
+                              "session": [
+                                {
+                                  "sessionId": "session_01J9ABCDEF",
+                                  "status": "COMPLETED",
+                                  "focusMinutes": 25,
+                                  "breakMinutes": 5,
+                                  "repeatCount": 4,
+                                  "totalFocusMinutes": 100,
+                                  "todoTitle": "API 명세서 작성",
+                                  "reflection": "집중이 잘 되었음",
+                                  "startedAt": "2026-10-13T01:00:00Z",
+                                  "endedAt": "2026-10-13T02:55:00Z"
+                                }
+                              ],
+                              "page": 0,
+                              "size": 20,
+                              "totalElements": 1
+                            },
+                            "meta": {
+                              "requestId": "req_01J9ABCDEF",
+                              "timestamp": "2026-10-13T03:00:00Z"
+                            }
+                          }
+                          """),
+                  @ExampleObject(
+                      name = "조회 결과 없음",
+                      value =
+                          """
+                          {
+                            "success": true,
+                            "data": {
+                              "session": [],
+                              "page": 0,
+                              "size": 20,
+                              "totalElements": 0
+                            },
+                            "meta": {
+                              "requestId": "req_01J9ABCDEF",
+                              "timestamp": "2026-10-13T03:00:00Z"
+                            }
+                          }
+                          """)
+                })),
+    @ApiResponse(
+        responseCode = "400",
+        description = "요청 파라미터가 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INVALID_REQUEST",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_REQUEST",
+                                "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T03:00:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Access Token이 없거나 유효하지 않음",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INVALID_ACCESS_TOKEN",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INVALID_ACCESS_TOKEN",
+                                "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T03:00:00Z"
+                              }
+                            }
+                            """))),
+    @ApiResponse(
+        responseCode = "500",
+        description = "서버 내부 오류",
+        content =
+            @Content(
+                mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = ErrorResponse.class),
+                examples =
+                    @ExampleObject(
+                        name = "INTERNAL_SERVER_ERROR",
+                        value =
+                            """
+                            {
+                              "success": false,
+                              "error": {
+                                "code": "INTERNAL_SERVER_ERROR",
+                                "message": "서버 처리 중 오류가 발생했습니다."
+                              },
+                              "meta": {
+                                "requestId": "req_01J9ABCDEF",
+                                "timestamp": "2026-10-13T03:00:00Z"
+                              }
+                            }
+                            """)))
+  })
+  CommonResponse<FocusSessionListResponse> getFocusSessionList(
+      @Parameter(hidden = true) String userId,
+      @Parameter(description = "조회 기간 단위 (DAY, WEEK, MONTH)", example = "WEEK", required = true)
+          FocusSessionPeriod period,
+      @Parameter(
+              description = "조회할 기간에 포함되는 기준일 (미전달 시 오늘, KST 기준)",
+              example = "2026-10-13",
+              required = false)
+          LocalDate date,
+      @Parameter(description = "페이지 번호 (0부터 시작, 기본값 0)", example = "0", required = false)
+          Integer page,
+      @Parameter(description = "페이지 크기 (기본값 20)", example = "20", required = false) Integer size,
       @Parameter(hidden = true) HttpServletRequest request);
 
   /**

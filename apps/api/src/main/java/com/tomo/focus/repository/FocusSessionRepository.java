@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -39,6 +40,52 @@ public interface FocusSessionRepository extends JpaRepository<FocusSession, Stri
           + "order by s.startedAt desc")
   List<FocusSession> findAllByUserIdAndStatusInForUpdate(
       @Param("userId") String userId, @Param("statuses") Collection<FocusSessionStatus> statuses);
+
+  /**
+   * 사용자의 기간 내 종료된 집중 세션을 최신 시작 시각 순으로 페이지 조회한다.
+   *
+   * @param userId 사용자 식별자
+   * @param statuses 조회 대상 종료 상태 목록
+   * @param startUtc 조회 시작 시각(UTC, 포함)
+   * @param endUtcExclusive 조회 종료 시각(UTC, 미포함)
+   * @param pageable 페이지 요청 정보
+   * @return 기간 내 종료된 집중 세션 페이지
+   */
+  @Query(
+      value =
+          "select s from FocusSession s "
+              + "where s.userId = :userId "
+              + "and s.status in :statuses "
+              + "and s.startedAt >= :startUtc "
+              + "and s.startedAt < :endUtcExclusive "
+              + "order by s.startedAt desc, s.id desc",
+      countQuery =
+          "select count(s) from FocusSession s "
+              + "where s.userId = :userId "
+              + "and s.status in :statuses "
+              + "and s.startedAt >= :startUtc "
+              + "and s.startedAt < :endUtcExclusive")
+  Page<FocusSession> findTerminalSessionsInPeriod(
+      @Param("userId") String userId,
+      @Param("statuses") Collection<FocusSessionStatus> statuses,
+      @Param("startUtc") LocalDateTime startUtc,
+      @Param("endUtcExclusive") LocalDateTime endUtcExclusive,
+      Pageable pageable);
+
+  /**
+   * 집중 세션 ID 목록에 연결된 한 줄 회고 내용을 일괄 조회한다.
+   *
+   * @param sessionIds 집중 세션 ID 목록
+   * @return 세션 ID별 회고 내용 프로젝션 목록
+   */
+  @Query(
+      value =
+          "select r.session_id as sessionId, r.note as note "
+              + "from focus_reflections r "
+              + "where r.session_id in (:sessionIds)",
+      nativeQuery = true)
+  List<FocusReflectionNoteProjection> findReflectionNotesBySessionIds(
+      @Param("sessionIds") Collection<String> sessionIds);
 
   /**
    * 집중 세션 상태와 수정 시각을 갱신한다.

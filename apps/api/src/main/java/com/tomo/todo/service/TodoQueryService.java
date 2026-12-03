@@ -15,7 +15,11 @@ import com.tomo.todo.service.query.TodoCalendarQuery;
 import com.tomo.todo.service.query.TodoListQuery;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -67,6 +71,27 @@ public class TodoQueryService implements TodoFocusQueryService {
             .findByIdAndDeletedAtIsNull(todoId)
             .orElseThrow(() -> new BusinessException(TodoErrorCode.TODO_NOT_FOUND));
     return userId.equals(todo.getUserId()) ? TodoFocusAccess.AVAILABLE : TodoFocusAccess.FORBIDDEN;
+  }
+
+  /**
+   * 집중 세션 목록에 표시할 To-do 제목을 ID 목록으로 일괄 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoIds 조회할 To-do ID 목록
+   * @return To-do ID별 제목 불변 맵
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public Map<Long, String> findTodoTitlesByIds(String userId, Collection<Long> todoIds) {
+    if (userId == null || userId.isBlank() || todoIds == null || todoIds.isEmpty()) {
+      return Map.of();
+    }
+    List<Todo> todos = todoRepository.findAllByUserIdAndIdIn(userId, todoIds);
+    Map<Long, String> titleById = new HashMap<>();
+    for (Todo todo : todos) {
+      titleById.put(todo.getId(), todo.getTitle());
+    }
+    return Collections.unmodifiableMap(titleById);
   }
 
   /**

@@ -2,6 +2,7 @@ package com.tomo.focus.repository;
 
 import com.tomo.focus.entity.FocusRound;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -17,6 +18,14 @@ public interface FocusRoundRepository extends JpaRepository<FocusRound, Long> {
    * @return 회차 번호 오름차순의 회차 목록
    */
   List<FocusRound> findAllBySessionIdOrderByRoundNoAsc(String sessionId);
+
+  /**
+   * 여러 집중 세션의 회차를 회차 번호 오름차순으로 일괄 조회한다.
+   *
+   * @param sessionIds 집중 세션 ID 목록
+   * @return 회차 번호 오름차순의 회차 목록
+   */
+  List<FocusRound> findAllBySessionIdInOrderByRoundNoAsc(Collection<String> sessionIds);
 
   /**
    * 집중 완료 시각을 기록한다.
@@ -40,9 +49,7 @@ public interface FocusRoundRepository extends JpaRepository<FocusRound, Long> {
    * @return 갱신된 행 수
    */
   @Modifying(flushAutomatically = true, clearAutomatically = true)
-  @Query(
-      "update FocusRound r set r.endedAt = :endedAt "
-          + "where r.id = :roundId and r.endedAt is null")
+  @Query("update FocusRound r set r.endedAt = :endedAt where r.id = :roundId and r.endedAt is null")
   int markEnded(@Param("roundId") Long roundId, @Param("endedAt") LocalDateTime endedAt);
 
   /**

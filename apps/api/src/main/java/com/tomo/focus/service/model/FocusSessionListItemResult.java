@@ -1,0 +1,30 @@
+package com.tomo.focus.service.model;
+
+import com.tomo.focus.entity.FocusSessionStatus;
+import java.time.OffsetDateTime;
+
+/**
+ * 집중 세션 목록 단건 조회 결과.
+ *
+ * @param sessionId 집중 세션 ID
+ * @param status 처리 후 상태
+ * @param focusMinutes 설정 집중시간(분)
+ * @param breakMinutes 설정 휴식시간(분)
+ * @param repeatCount 반복 횟수
+ * @param totalFocusMinutes 실제 총 집중 시간(분, 연장 포함)
+ * @param todoTitle 연결된 To-do 제목 (없으면 null)
+ * @param reflection 학습 회고 내용 (없으면 null)
+ * @param startedAt 시작 시각(UTC)
+ * @param endedAt 집중 세션 종료 시각(UTC)
+ */
+public record FocusSessionListItemResult(
+    String sessionId,
+    FocusSessionStatus status,
+    int focusMinutes,
+    int breakMinutes,
+    int repeatCount,
+    int totalFocusMinutes,
+    String todoTitle,
+    String reflection,
+    OffsetDateTime startedAt,
+    OffsetDateTime endedAt) {}
