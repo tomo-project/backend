@@ -3,9 +3,12 @@ package com.tomo.retrospective.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyByte;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.tomo.common.auth.exception.AuthErrorCode;
@@ -18,13 +21,17 @@ import com.tomo.retrospective.exception.FocusRecordErrorCode;
 import com.tomo.retrospective.repository.FocusReflectionRepository;
 import com.tomo.retrospective.repository.ReflectionDistractionRepository;
 import com.tomo.retrospective.service.command.CreateFocusReflectionCommand;
+import com.tomo.retrospective.service.command.UpdateFocusReflectionCommand;
 import com.tomo.retrospective.service.model.FocusReflectionCreateResult;
+import com.tomo.retrospective.service.model.FocusReflectionUpdateTarget;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -39,6 +46,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 class RetrospectiveCommandServiceTest {
   private static final String USER_ID = "user-id";
   private static final String SESSION_ID = "session_01J9ABCDEF";
+  private static final Long RECORD_ID = 1L;
   private static final Clock FIXED_CLOCK =
       Clock.fixed(Instant.parse("2026-10-06T01:00:00.123456Z"), ZoneOffset.UTC);
 
@@ -314,5 +322,274 @@ class RetrospectiveCommandServiceTest {
     // then
     assertThat(result.recordId()).isEqualTo(10L);
     verify(reflectionDistractionRepository).saveAllAndFlush(anyList());
+  }
+
+  @Test
+  @DisplayName("수정 대상 집중 회고를 조회해 스냅샷을 반환한다")
+  void loadsReflectionTargetForUpdate() {
+    // given
+    LocalDateTime updatedAt = LocalDateTime.of(2026, 10, 6, 0, 30, 0);
+    FocusReflection reflection = new FocusReflection(SESSION_ID, 4, "택배 도착", "초기 회고", updatedAt);
+    ReflectionTestUtils.setField(reflection, "id", RECORD_ID);
+    when(focusReflectionRepository.findById(RECORD_ID)).thenReturn(Optional.of(reflection));
+
+    // when
+    FocusReflectionUpdateTarget target = service.getReflectionForUpdate(RECORD_ID);
+
+    // then
+    assertThat(target)
+        .isEqualTo(
+            new FocusReflectionUpdateTarget(RECORD_ID, SESSION_ID, 4, "택배 도착", "초기 회고", updatedAt));
+  }
+
+  @Test
+  @DisplayName("수정 대상 집중 회고가 없으면 FOCUS_RECORD_NOT_FOUND 예외를 던진다")
+  void throwsNotFoundWhenReflectionMissingForUpdate() {
+    // given
+    when(focusReflectionRepository.findById(RECORD_ID)).thenReturn(Optional.empty());
+
+    // when
+    Throwable thrown = catchThrowable(() -> service.getReflectionForUpdate(RECORD_ID));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusRecordErrorCode.FOCUS_RECORD_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("집중 회고 부분 수정 시 명시된 필드만 갱신하고 생략된 필드와 방해요소는 유지한다")
+  void updatesOnlyProvidedFieldsAndKeepsOmittedFields() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 30, 0);
+    LocalDateTime expectedUpdatedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0, 123_456_000);
+    FocusReflectionUpdateTarget existing =
+        new FocusReflectionUpdateTarget(
+            RECORD_ID, SESSION_ID, 3, "기존 방해", "기존 회고", previousUpdatedAt);
+    UpdateFocusReflectionCommand command =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            RECORD_ID,
+            5,
+            null,
+            null,
+            "  수정된 회고  ",
+            Set.of(
+                UpdateFocusReflectionCommand.Field.FOCUS_SCORE,
+                UpdateFocusReflectionCommand.Field.NOTE));
+    when(focusReflectionRepository.updateReflection(
+            RECORD_ID, previousUpdatedAt, (byte) 5, "기존 방해", "수정된 회고", expectedUpdatedAt))
+        .thenReturn(1);
+
+    // when
+    service.updateReflection(command, existing);
+
+    // then
+    verify(focusReflectionRepository)
+        .updateReflection(
+            RECORD_ID, previousUpdatedAt, (byte) 5, "기존 방해", "수정된 회고", expectedUpdatedAt);
+    verifyNoInteractions(reflectionDistractionRepository);
+  }
+
+  @Test
+  @DisplayName("방해요소와 선택 텍스트를 모두 수정하면 기존 방해요소를 교체하고 수정 시각을 갱신한다")
+  void replacesDistractionsAndNormalizesOptionalFieldsOnUpdate() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0, 123_456_000);
+    LocalDateTime expectedUpdatedAt = previousUpdatedAt.plusNanos(1000L);
+    FocusReflectionUpdateTarget existing =
+        new FocusReflectionUpdateTarget(
+            RECORD_ID, SESSION_ID, 3, "기존 방해", "기존 회고", previousUpdatedAt);
+    UpdateFocusReflectionCommand command =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            RECORD_ID,
+            4,
+            List.of(FocusDistractionCode.SMARTPHONE_SNS, FocusDistractionCode.FATIGUE),
+            "   ",
+            null,
+            Set.of(
+                UpdateFocusReflectionCommand.Field.FOCUS_SCORE,
+                UpdateFocusReflectionCommand.Field.DISTRACTIONS,
+                UpdateFocusReflectionCommand.Field.OTHER_DISTRACTION,
+                UpdateFocusReflectionCommand.Field.NOTE));
+    when(focusReflectionRepository.updateReflection(
+            RECORD_ID, previousUpdatedAt, (byte) 4, null, null, expectedUpdatedAt))
+        .thenReturn(1);
+
+    // when
+    service.updateReflection(command, existing);
+
+    // then
+    verify(focusReflectionRepository)
+        .updateReflection(RECORD_ID, previousUpdatedAt, (byte) 4, null, null, expectedUpdatedAt);
+    verify(reflectionDistractionRepository).deleteAllByFocusReflectionId(RECORD_ID);
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<ReflectionDistraction>> distractionsCaptor =
+        ArgumentCaptor.forClass(List.class);
+    verify(reflectionDistractionRepository).saveAllAndFlush(distractionsCaptor.capture());
+    assertThat(distractionsCaptor.getValue())
+        .extracting(
+            ReflectionDistraction::getFocusReflectionId, ReflectionDistraction::getDistractionCode)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(RECORD_ID, FocusDistractionCode.SMARTPHONE_SNS),
+            org.assertj.core.groups.Tuple.tuple(RECORD_ID, FocusDistractionCode.FATIGUE));
+  }
+
+  @Test
+  @DisplayName("distractions를 null 또는 빈 목록으로 명시하면 기존 방해요소만 삭제한다")
+  void clearsDistractionsWhenProvidedAsNullOrEmpty() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 30, 0);
+    LocalDateTime expectedUpdatedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0, 123_456_000);
+    FocusReflectionUpdateTarget existing =
+        new FocusReflectionUpdateTarget(
+            RECORD_ID, SESSION_ID, 4, "택배 도착", "기존 회고", previousUpdatedAt);
+    UpdateFocusReflectionCommand command =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            RECORD_ID,
+            null,
+            null,
+            null,
+            null,
+            Set.of(UpdateFocusReflectionCommand.Field.DISTRACTIONS));
+    when(focusReflectionRepository.updateReflection(
+            RECORD_ID, previousUpdatedAt, (byte) 4, "택배 도착", "기존 회고", expectedUpdatedAt))
+        .thenReturn(1);
+
+    // when
+    service.updateReflection(command, existing);
+
+    // then
+    verify(reflectionDistractionRepository).deleteAllByFocusReflectionId(RECORD_ID);
+    verifyNoMoreInteractions(reflectionDistractionRepository);
+  }
+
+  @Test
+  @DisplayName("수정 시 updated_at 조건이 일치하지 않거나 제약 조건 충돌이 발생하면 FOCUS_RECORD_UPDATE_CONFLICT 예외를 던진다")
+  void throwsConflictWhenConcurrentUpdateOccurs() {
+    // given
+    LocalDateTime previousUpdatedAt = LocalDateTime.of(2026, 10, 6, 0, 30, 0);
+    FocusReflectionUpdateTarget existing =
+        new FocusReflectionUpdateTarget(
+            RECORD_ID, SESSION_ID, 4, "택배 도착", "기존 회고", previousUpdatedAt);
+    UpdateFocusReflectionCommand command =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            RECORD_ID,
+            5,
+            List.of(FocusDistractionCode.NOISE),
+            null,
+            null,
+            Set.of(
+                UpdateFocusReflectionCommand.Field.FOCUS_SCORE,
+                UpdateFocusReflectionCommand.Field.DISTRACTIONS));
+    when(focusReflectionRepository.updateReflection(
+            eq(RECORD_ID), eq(previousUpdatedAt), anyByte(), any(), any(), any()))
+        .thenReturn(0)
+        .thenThrow(new DataIntegrityViolationException("Concurrent update"));
+
+    // when
+    Throwable staleThrown = catchThrowable(() -> service.updateReflection(command, existing));
+    Throwable integrityThrown = catchThrowable(() -> service.updateReflection(command, existing));
+
+    // then
+    assertThat(staleThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusRecordErrorCode.FOCUS_RECORD_UPDATE_CONFLICT));
+    assertThat(integrityThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusRecordErrorCode.FOCUS_RECORD_UPDATE_CONFLICT));
+    verifyNoInteractions(reflectionDistractionRepository);
+  }
+
+  @Test
+  @DisplayName(
+      "수정 요청이 비어 있거나 recordId·focusScore·distractions·텍스트 길이가 잘못되면 INVALID_REQUEST 예외를 던진다")
+  void validatesUpdateCommandConstraints() {
+    // given
+    UpdateFocusReflectionCommand emptyCommand =
+        new UpdateFocusReflectionCommand(USER_ID, RECORD_ID, null, null, null, null, Set.of());
+    UpdateFocusReflectionCommand invalidRecordIdCommand =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            0L,
+            4,
+            null,
+            null,
+            null,
+            Set.of(UpdateFocusReflectionCommand.Field.FOCUS_SCORE));
+    UpdateFocusReflectionCommand nullScoreCommand =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            RECORD_ID,
+            null,
+            null,
+            null,
+            null,
+            Set.of(UpdateFocusReflectionCommand.Field.FOCUS_SCORE));
+    UpdateFocusReflectionCommand outOfRangeScoreCommand =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            RECORD_ID,
+            6,
+            null,
+            null,
+            null,
+            Set.of(UpdateFocusReflectionCommand.Field.FOCUS_SCORE));
+    UpdateFocusReflectionCommand duplicateDistractionsCommand =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            RECORD_ID,
+            null,
+            List.of(FocusDistractionCode.FATIGUE, FocusDistractionCode.FATIGUE),
+            null,
+            null,
+            Set.of(UpdateFocusReflectionCommand.Field.DISTRACTIONS));
+    UpdateFocusReflectionCommand tooLongNoteCommand =
+        new UpdateFocusReflectionCommand(
+            USER_ID,
+            RECORD_ID,
+            null,
+            null,
+            null,
+            "가".repeat(501),
+            Set.of(UpdateFocusReflectionCommand.Field.NOTE));
+
+    // when
+    List<Throwable> throwables =
+        List.of(
+            catchThrowable(() -> RetrospectiveCommandService.validateUpdateCommand(emptyCommand)),
+            catchThrowable(
+                () -> RetrospectiveCommandService.validateUpdateCommand(invalidRecordIdCommand)),
+            catchThrowable(
+                () -> RetrospectiveCommandService.validateUpdateCommand(nullScoreCommand)),
+            catchThrowable(
+                () -> RetrospectiveCommandService.validateUpdateCommand(outOfRangeScoreCommand)),
+            catchThrowable(
+                () ->
+                    RetrospectiveCommandService.validateUpdateCommand(
+                        duplicateDistractionsCommand)),
+            catchThrowable(
+                () -> RetrospectiveCommandService.validateUpdateCommand(tooLongNoteCommand)));
+
+    // then
+    for (Throwable thrown : throwables) {
+      assertThat(thrown)
+          .isInstanceOfSatisfying(
+              BusinessException.class,
+              exception ->
+                  assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    }
   }
 }

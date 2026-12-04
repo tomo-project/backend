@@ -5,6 +5,7 @@ import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.common.response.CommonResponse;
 import com.tomo.retrospective.controller.docs.RetrospectiveApiDocs;
 import com.tomo.retrospective.dto.request.FocusReflectionCreateRequest;
+import com.tomo.retrospective.dto.request.FocusReflectionUpdateRequest;
 import com.tomo.retrospective.dto.response.FocusReflectionCreateResponse;
 import com.tomo.retrospective.service.RetrospectiveFacade;
 import com.tomo.retrospective.service.model.FocusReflectionCreateResult;
@@ -13,6 +14,7 @@ import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -61,5 +63,30 @@ public class RetrospectiveController implements RetrospectiveApiDocs {
     LOG.debug("집중 회고 작성 완료");
     return CommonResponse.success(
         FocusReflectionCreateResponse.from(result), request.getRequestId());
+  }
+
+  /**
+   * 인증된 사용자가 작성한 집중 회고를 수정한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param recordId 수정할 집중 기록 ID
+   * @param requestBody 집중 회고 수정 요청 본문
+   * @param request HTTP 요청
+   * @return 데이터가 없는 성공 응답
+   * @throws BusinessException 요청 본문이 없거나 입력값·권한·상태 검증에 실패한 경우
+   */
+  @Override
+  @PatchMapping("/{recordId}/reflection")
+  public CommonResponse<Void> updateFocusReflection(
+      @AuthenticationPrincipal String userId,
+      @PathVariable Long recordId,
+      @Valid @RequestBody(required = false) FocusReflectionUpdateRequest requestBody,
+      HttpServletRequest request) {
+    if (requestBody == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    retrospectiveFacade.updateReflection(requestBody.toCommand(userId, recordId));
+    LOG.debug("집중 회고 수정 완료");
+    return CommonResponse.successWithoutData(request.getRequestId());
   }
 }

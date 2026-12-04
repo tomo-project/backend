@@ -107,6 +107,27 @@ public class FocusQueryService implements FocusReflectionSessionQueryService {
   }
 
   /**
+   * 지정한 집중 세션이 인증된 사용자 소유인지 확인한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @return 세션이 존재하고 요청한 사용자 소유이면 true, 그렇지 않으면 false
+   * @throws BusinessException 인증 정보가 없거나 sessionId가 비어 있는 경우
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public boolean isSessionOwner(String userId, String sessionId) {
+    validateUserId(userId);
+    if (sessionId == null || sessionId.isBlank()) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    return focusSessionRepository
+        .findById(sessionId)
+        .map(session -> session.getUserId().equals(userId))
+        .orElse(false);
+  }
+
+  /**
    * 인증된 사용자의 기간 내 종료된 집중 세션 목록을 페이지 조회한다.
    *
    * @param query 집중 세션 목록 조회 조건

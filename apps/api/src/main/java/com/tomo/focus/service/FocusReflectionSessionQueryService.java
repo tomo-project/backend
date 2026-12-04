@@ -14,4 +14,14 @@ public interface FocusReflectionSessionQueryService {
    * @throws BusinessException 인증 정보가 없거나, sessionId가 비어 있거나, 집중 세션이 존재하지 않거나, 본인 세션이 아직 종료되지 않은 경우
    */
   FocusSessionReflectionAccess getSessionForReflection(String userId, String sessionId);
+
+  /**
+   * 지정한 집중 세션이 인증된 사용자 소유인지 확인한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param sessionId 집중 세션 ID
+   * @return 세션이 존재하고 요청한 사용자 소유이면 true, 그렇지 않으면 false
+   * @throws BusinessException 인증 정보가 없거나 sessionId가 비어 있는 경우
+   */
+  boolean isSessionOwner(String userId, String sessionId);
 }

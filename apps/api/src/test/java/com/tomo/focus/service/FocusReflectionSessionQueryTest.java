@@ -160,6 +160,53 @@ class FocusReflectionSessionQueryTest {
     verifyNoInteractions(focusSessionRepository);
   }
 
+  @Test
+  @DisplayName("집중 세션 소유자 확인 시 본인 소유이면 true, 타인 소유이거나 세션이 없으면 false를 반환한다")
+  void checksSessionOwnership() {
+    // given
+    FocusSession ownedSession = createSession(USER_ID, FocusSessionStatus.COMPLETED);
+    FocusSession otherUsersSession = createSession(OTHER_USER_ID, FocusSessionStatus.COMPLETED);
+    when(focusSessionRepository.findById(SESSION_ID))
+        .thenReturn(Optional.of(ownedSession))
+        .thenReturn(Optional.of(otherUsersSession))
+        .thenReturn(Optional.empty());
+
+    // when
+    boolean ownedResult = service.isSessionOwner(USER_ID, SESSION_ID);
+    boolean otherResult = service.isSessionOwner(USER_ID, SESSION_ID);
+    boolean missingResult = service.isSessionOwner(USER_ID, SESSION_ID);
+
+    // then
+    assertThat(ownedResult).isTrue();
+    assertThat(otherResult).isFalse();
+    assertThat(missingResult).isFalse();
+  }
+
+  @Test
+  @DisplayName("소유자 확인 시 userId 또는 sessionId가 비어 있으면 예외를 던진다")
+  void rejectsInvalidInputsWhenCheckingSessionOwnership() {
+    // given
+    String blankUserId = " ";
+    String blankSessionId = "";
+
+    // when
+    Throwable userThrown = catchThrowable(() -> service.isSessionOwner(blankUserId, SESSION_ID));
+    Throwable sessionThrown = catchThrowable(() -> service.isSessionOwner(USER_ID, blankSessionId));
+
+    // then
+    assertThat(userThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(AuthErrorCode.INVALID_ACCESS_TOKEN));
+    assertThat(sessionThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(focusSessionRepository);
+  }
+
   private FocusSession createSession(String ownerId, FocusSessionStatus status) {
     LocalDateTime startedAt = LocalDateTime.of(2026, 10, 6, 1, 0, 0);
     FocusSession session = new FocusSession(SESSION_ID, ownerId, null, 4, 1500, 300, startedAt);
