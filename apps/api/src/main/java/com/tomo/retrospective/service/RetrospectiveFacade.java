@@ -2,7 +2,6 @@ package com.tomo.retrospective.service;
 
 import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
-import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.service.FocusReflectionSessionQueryService;
 import com.tomo.focus.service.model.FocusSessionReflectionAccess;
 import com.tomo.retrospective.exception.FocusRecordErrorCode;
@@ -46,12 +45,6 @@ public class RetrospectiveFacade {
    */
   @Transactional
   public FocusReflectionCreateResult createReflection(CreateFocusReflectionCommand command) {
-    if (command == null) {
-      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
-    }
-    if (command.userId() == null || command.userId().isBlank()) {
-      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
-    }
     RetrospectiveCommandService.validateCreateCommand(command);
 
     FocusSessionReflectionAccess access =
@@ -72,12 +65,6 @@ public class RetrospectiveFacade {
    */
   @Transactional
   public void updateReflection(UpdateFocusReflectionCommand command) {
-    if (command == null) {
-      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
-    }
-    if (command.userId() == null || command.userId().isBlank()) {
-      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
-    }
     RetrospectiveCommandService.validateUpdateCommand(command);
 
     FocusReflectionUpdateTarget target =

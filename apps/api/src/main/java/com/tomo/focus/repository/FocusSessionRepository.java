@@ -73,14 +73,14 @@ public interface FocusSessionRepository extends JpaRepository<FocusSession, Stri
       Pageable pageable);
 
   /**
-   * 집중 세션 ID 목록에 연결된 한 줄 회고 내용을 일괄 조회한다.
+   * 집중 세션 ID 목록에 연결된 집중 회고 ID와 한 줄 회고 내용을 일괄 조회한다.
    *
    * @param sessionIds 집중 세션 ID 목록
-   * @return 세션 ID별 회고 내용 프로젝션 목록
+   * @return 세션 ID별 회고 ID와 한 줄 회고 내용 프로젝션 목록
    */
   @Query(
       value =
-          "select r.session_id as sessionId, r.note as note "
+          "select r.focus_reflections_id as recordId, r.session_id as sessionId, r.note as note "
               + "from focus_reflections r "
               + "where r.session_id in (:sessionIds)",
       nativeQuery = true)

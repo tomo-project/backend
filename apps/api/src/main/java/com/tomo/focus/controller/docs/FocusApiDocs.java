@@ -232,6 +232,7 @@ public interface FocusApiDocs {
           - 정렬 순서는 최신 시작 시각 내림차순(`startedAt DESC`)입니다.
           - `totalFocusMinutes`는 연장 집중을 포함한 닫힌 `FOCUS` 시간 구간의 합계를 분 단위로 내림 계산하며 `BREAK`와 `PAUSE`는 제외합니다.
           - `todoTitle`은 연결된 To-do의 제목을 반환하며, 세션 종료 후 삭제된 To-do도 당시 제목을 유지합니다. 연결된 To-do가 없으면 `null`입니다.
+          - `recordId`는 세션에 작성된 집중 회고 ID이며 미작성 시 `null`입니다. 회고가 존재하면 한 줄 회고(`reflection`)가 비어 있어도 `recordId`를 반환합니다.
           - `reflection`은 세션에 작성된 한 줄 회고 내용이며 미작성 시 `null`입니다.
           - `endedAt`은 세션이 `COMPLETED` 또는 `STOPPED` 상태로 최종 종료된 시각을 반환합니다.
           - 날짜·시간은 ISO 8601 형식으로 반환하며 서버 저장 기준은 UTC입니다.
@@ -267,6 +268,7 @@ public interface FocusApiDocs {
                                   "repeatCount": 4,
                                   "totalFocusMinutes": 100,
                                   "todoTitle": "API 명세서 작성",
+                                  "recordId": 1,
                                   "reflection": "집중이 잘 되었음",
                                   "startedAt": "2026-10-13T01:00:00Z",
                                   "endedAt": "2026-10-13T02:55:00Z"

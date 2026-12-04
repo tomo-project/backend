@@ -62,6 +62,7 @@ public record FocusSessionListResponse(
    * @param repeatCount 반복 횟수
    * @param totalFocusMinutes 실제 총 집중 시간(분, 연장 포함)
    * @param todoTitle 연결된 To-do 제목
+   * @param recordId 작성된 집중 회고 ID
    * @param reflection 학습 회고 내용
    * @param startedAt 시작 시각
    * @param endedAt 집중 세션 종료 시각
@@ -104,6 +105,12 @@ public record FocusSessionListResponse(
               requiredMode = Schema.RequiredMode.NOT_REQUIRED)
           String todoTitle,
       @Schema(
+              description = "작성된 집중 회고 ID (미작성 시 null)",
+              example = "1",
+              nullable = true,
+              requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+          Long recordId,
+      @Schema(
               description = "학습 회고 내용 (미작성 시 null)",
               example = "집중이 잘 되었음",
               nullable = true,
@@ -135,6 +142,7 @@ public record FocusSessionListResponse(
           item.repeatCount(),
           item.totalFocusMinutes(),
           item.todoTitle(),
+          item.recordId(),
           item.reflection(),
           item.startedAt(),
           item.endedAt());

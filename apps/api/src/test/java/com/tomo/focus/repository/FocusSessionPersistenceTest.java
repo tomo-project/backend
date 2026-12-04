@@ -548,6 +548,7 @@ class FocusSessionPersistenceTest {
     assertThat(first.repeatCount()).isEqualTo(2);
     assertThat(first.totalFocusMinutes()).isEqualTo(60);
     assertThat(first.todoId()).isEqualTo(activeTodo.getId());
+    assertThat(first.recordId()).isNotNull().isPositive();
     assertThat(first.reflection()).isEqualTo("집중이 잘 되었음");
     assertThat(first.startedAt()).isEqualTo(OffsetDateTime.of(newestStart, ZoneOffset.UTC));
     assertThat(first.endedAt())
@@ -560,6 +561,7 @@ class FocusSessionPersistenceTest {
     assertThat(second.status()).isEqualTo(FocusSessionStatus.STOPPED);
     assertThat(second.totalFocusMinutes()).isEqualTo(12);
     assertThat(second.todoId()).isEqualTo(deletedTodo.getId());
+    assertThat(second.recordId()).isNull();
     assertThat(second.reflection()).isNull();
     assertThat(second.startedAt()).isEqualTo(OffsetDateTime.of(olderStart, ZoneOffset.UTC));
     assertThat(second.endedAt())

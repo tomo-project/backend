@@ -233,6 +233,7 @@ class FocusControllerTest {
                         4,
                         100,
                         "API 명세서 작성",
+                        1L,
                         "집중이 잘 되었음",
                         OffsetDateTime.parse("2026-10-13T01:00:00Z"),
                         OffsetDateTime.parse("2026-10-13T02:55:00Z")),
@@ -243,6 +244,7 @@ class FocusControllerTest {
                         5,
                         4,
                         30,
+                        null,
                         null,
                         null,
                         OffsetDateTime.parse("2026-10-12T01:00:00Z"),
@@ -273,11 +275,14 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.session[0].repeatCount").value(4))
         .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(100))
         .andExpect(jsonPath("$.data.session[0].todoTitle").value("API 명세서 작성"))
+        .andExpect(jsonPath("$.data.session[0].recordId").value(1))
         .andExpect(jsonPath("$.data.session[0].reflection").value("집중이 잘 되었음"))
         .andExpect(jsonPath("$.data.session[0].startedAt").value("2026-10-13T01:00:00Z"))
         .andExpect(jsonPath("$.data.session[0].endedAt").value("2026-10-13T02:55:00Z"))
         .andExpect(jsonPath("$.data.session[1]", hasKey("todoTitle")))
         .andExpect(jsonPath("$.data.session[1].todoTitle").value(nullValue()))
+        .andExpect(jsonPath("$.data.session[1]", hasKey("recordId")))
+        .andExpect(jsonPath("$.data.session[1].recordId").value(nullValue()))
         .andExpect(jsonPath("$.data.session[1]", hasKey("reflection")))
         .andExpect(jsonPath("$.data.session[1].reflection").value(nullValue()))
         .andExpect(jsonPath("$.data.page").value(0))

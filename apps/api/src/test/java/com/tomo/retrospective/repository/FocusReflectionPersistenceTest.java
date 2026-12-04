@@ -100,6 +100,7 @@ class FocusReflectionPersistenceTest {
         .containsExactlyInAnyOrder(
             FocusDistractionCode.SMARTPHONE_SNS, FocusDistractionCode.FATIGUE);
     assertThat(sessionPage.items()).hasSize(1);
+    assertThat(sessionPage.items().get(0).recordId()).isEqualTo(result.recordId());
     assertThat(sessionPage.items().get(0).reflection()).isEqualTo("계획한 내용을 대부분 완료했다.");
   }
 
@@ -224,6 +225,7 @@ class FocusReflectionPersistenceTest {
     assertThat(afterClear.getUpdatedAt()).isEqualTo(updatedAt.plusNanos(1000L));
     assertThat(afterClearDistractions).isEmpty();
     assertThat(sessionPage.items()).hasSize(1);
+    assertThat(sessionPage.items().get(0).recordId()).isEqualTo(created.recordId());
     assertThat(sessionPage.items().get(0).reflection()).isNull();
   }
 

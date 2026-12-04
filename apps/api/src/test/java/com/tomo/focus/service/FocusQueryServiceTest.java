@@ -206,6 +206,11 @@ class FocusQueryServiceTest {
     FocusReflectionNoteProjection noteProjection =
         new FocusReflectionNoteProjection() {
           @Override
+          public Long getRecordId() {
+            return 1L;
+          }
+
+          @Override
           public String getSessionId() {
             return "session_01";
           }
@@ -217,6 +222,11 @@ class FocusQueryServiceTest {
         };
     FocusReflectionNoteProjection nullNoteProjection =
         new FocusReflectionNoteProjection() {
+          @Override
+          public Long getRecordId() {
+            return 2L;
+          }
+
           @Override
           public String getSessionId() {
             return "session_02";
@@ -249,6 +259,7 @@ class FocusQueryServiceTest {
     assertThat(first.repeatCount()).isEqualTo(2);
     assertThat(first.totalFocusMinutes()).isEqualTo(60);
     assertThat(first.todoId()).isEqualTo(101L);
+    assertThat(first.recordId()).isEqualTo(1L);
     assertThat(first.reflection()).isEqualTo("집중이 잘 되었음");
     assertThat(first.startedAt()).isEqualTo(OffsetDateTime.of(startedAt1, ZoneOffset.UTC));
     assertThat(first.endedAt()).isEqualTo(OffsetDateTime.of(completedAt1, ZoneOffset.UTC));
@@ -258,9 +269,49 @@ class FocusQueryServiceTest {
     assertThat(second.status()).isEqualTo(FocusSessionStatus.STOPPED);
     assertThat(second.totalFocusMinutes()).isZero();
     assertThat(second.todoId()).isNull();
+    assertThat(second.recordId()).isEqualTo(2L);
     assertThat(second.reflection()).isNull();
     assertThat(second.startedAt()).isEqualTo(OffsetDateTime.of(startedAt2, ZoneOffset.UTC));
     assertThat(second.endedAt()).isEqualTo(OffsetDateTime.of(updatedAt2, ZoneOffset.UTC));
+  }
+
+  @Test
+  @DisplayName("회고가 작성되지 않은 세션은 recordId와 reflection을 모두 null로 반환한다")
+  void returnsNullRecordIdAndReflectionWhenReflectionDoesNotExist() {
+    // given
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 13, 1, 0, 0);
+    LocalDateTime endedAt = LocalDateTime.of(2026, 10, 13, 1, 25, 0);
+    FocusSession session =
+        createSession(
+            "session_no_reflection",
+            null,
+            FocusSessionStatus.COMPLETED,
+            1,
+            1500,
+            300,
+            startedAt,
+            endedAt);
+    PageRequest pageable = PageRequest.of(0, 20);
+    when(focusSessionRepository.findTerminalSessionsInPeriod(
+            eq(USER_ID), eq(TERMINAL_STATUSES), any(), any(), eq(pageable)))
+        .thenReturn(new PageImpl<>(List.of(session), pageable, 1));
+    when(focusRoundRepository.findAllBySessionIdInOrderByRoundNoAsc(
+            List.of("session_no_reflection")))
+        .thenReturn(List.of());
+    when(focusSessionRepository.findReflectionNotesBySessionIds(List.of("session_no_reflection")))
+        .thenReturn(List.of());
+
+    // when
+    FocusSessionSummaryPage result =
+        service.getSessionList(
+            new FocusSessionListQuery(
+                USER_ID, FocusSessionPeriod.DAY, LocalDate.of(2026, 10, 13), 0, 20));
+
+    // then
+    assertThat(result.items()).hasSize(1);
+    FocusSessionSummaryItem item = result.items().get(0);
+    assertThat(item.recordId()).isNull();
+    assertThat(item.reflection()).isNull();
   }
 
   @Test

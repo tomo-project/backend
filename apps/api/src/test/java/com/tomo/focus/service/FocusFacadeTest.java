@@ -113,6 +113,7 @@ class FocusFacadeTest {
                     4,
                     100,
                     10L,
+                    1L,
                     "집중이 잘 되었음",
                     startedAt,
                     endedAt),
@@ -123,6 +124,7 @@ class FocusFacadeTest {
                     5,
                     4,
                     30,
+                    null,
                     null,
                     null,
                     startedAt.minusHours(2),
@@ -143,8 +145,10 @@ class FocusFacadeTest {
     assertThat(result.totalElements()).isEqualTo(2);
     assertThat(result.sessions()).hasSize(2);
     assertThat(result.sessions().get(0).todoTitle()).isEqualTo("API 명세서 작성");
+    assertThat(result.sessions().get(0).recordId()).isEqualTo(1L);
     assertThat(result.sessions().get(0).reflection()).isEqualTo("집중이 잘 되었음");
     assertThat(result.sessions().get(1).todoTitle()).isNull();
+    assertThat(result.sessions().get(1).recordId()).isNull();
     assertThat(result.sessions().get(1).reflection()).isNull();
     verify(todoFocusQueryService).findTodoTitlesByIds(USER_ID, List.of(10L));
   }

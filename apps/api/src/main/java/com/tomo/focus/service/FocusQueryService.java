@@ -173,12 +173,13 @@ public class FocusQueryService implements FocusReflectionSessionQueryService {
             : focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(roundIds);
     Map<Long, List<FocusInterval>> intervalsByRoundId = groupIntervalsByRoundId(intervals);
 
-    Map<String, String> reflectionBySessionId = loadReflectionNotes(sessionIds);
+    Map<String, ReflectionSummary> reflectionBySessionId = loadReflections(sessionIds);
 
     List<FocusSessionSummaryItem> items = new ArrayList<>(sessions.size());
     for (FocusSession session : sessions) {
       List<FocusRound> sessionRounds = roundsBySessionId.getOrDefault(session.getId(), List.of());
       int totalFocusMinutes = calculateTotalFocusMinutes(sessionRounds, intervalsByRoundId);
+      ReflectionSummary reflection = reflectionBySessionId.get(session.getId());
       items.add(
           new FocusSessionSummaryItem(
               session.getId(),
@@ -188,7 +189,8 @@ public class FocusQueryService implements FocusReflectionSessionQueryService {
               session.getRepeatCount(),
               totalFocusMinutes,
               session.getTodoId(),
-              reflectionBySessionId.get(session.getId()),
+              reflection == null ? null : reflection.recordId(),
+              reflection == null ? null : reflection.note(),
               session.getStartedAt().atOffset(ZoneOffset.UTC),
               session.getUpdatedAt().atOffset(ZoneOffset.UTC)));
     }
@@ -310,12 +312,14 @@ public class FocusQueryService implements FocusReflectionSessionQueryService {
     return grouped;
   }
 
-  private Map<String, String> loadReflectionNotes(List<String> sessionIds) {
+  private Map<String, ReflectionSummary> loadReflections(List<String> sessionIds) {
     List<FocusReflectionNoteProjection> projections =
         focusSessionRepository.findReflectionNotesBySessionIds(sessionIds);
-    Map<String, String> reflectionBySessionId = new HashMap<>();
+    Map<String, ReflectionSummary> reflectionBySessionId = new HashMap<>();
     for (FocusReflectionNoteProjection projection : projections) {
-      reflectionBySessionId.put(projection.getSessionId(), projection.getNote());
+      reflectionBySessionId.put(
+          projection.getSessionId(),
+          new ReflectionSummary(projection.getRecordId(), projection.getNote()));
     }
     return reflectionBySessionId;
   }
@@ -364,6 +368,8 @@ public class FocusQueryService implements FocusReflectionSessionQueryService {
         (int) (totalPausedSeconds / SECONDS_PER_MINUTE),
         (int) (totalBreakSeconds / SECONDS_PER_MINUTE));
   }
+
+  private record ReflectionSummary(Long recordId, String note) {}
 
   private record IntervalTotals(int focusMinutes, int pausedMinutes, int breakMinutes) {}
 }

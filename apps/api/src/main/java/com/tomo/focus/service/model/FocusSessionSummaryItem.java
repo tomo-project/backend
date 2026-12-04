@@ -13,6 +13,7 @@ import java.time.OffsetDateTime;
  * @param repeatCount 반복 횟수
  * @param totalFocusMinutes 실제 총 집중 시간(분, 연장 포함)
  * @param todoId 연결된 To-do ID (없으면 null)
+ * @param recordId 작성된 집중 회고 ID (없으면 null)
  * @param reflection 학습 회고 내용 (없으면 null)
  * @param startedAt 시작 시각(UTC)
  * @param endedAt 집중 세션 종료 시각(UTC)
@@ -25,6 +26,7 @@ public record FocusSessionSummaryItem(
     int repeatCount,
     int totalFocusMinutes,
     Long todoId,
+    Long recordId,
     String reflection,
     OffsetDateTime startedAt,
     OffsetDateTime endedAt) {}
