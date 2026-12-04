@@ -9,26 +9,31 @@ import com.tomo.retrospective.exception.FocusRecordErrorCode;
 import com.tomo.retrospective.service.command.CreateFocusReflectionCommand;
 import com.tomo.retrospective.service.command.UpdateFocusReflectionCommand;
 import com.tomo.retrospective.service.model.FocusReflectionCreateResult;
+import com.tomo.retrospective.service.model.FocusReflectionDetailResult;
 import com.tomo.retrospective.service.model.FocusReflectionUpdateTarget;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 집중 회고 작성·수정과 집중 세션 접근·상태 검증을 조정한다. */
+/** 집중 회고 작성·수정·상세 조회와 집중 세션 접근·상태 검증을 조정한다. */
 @Service
 public class RetrospectiveFacade {
   private final RetrospectiveCommandService retrospectiveCommandService;
+  private final RetrospectiveQueryService retrospectiveQueryService;
   private final FocusReflectionSessionQueryService focusReflectionSessionQueryService;
 
   /**
-   * 집중 회고 명령 서비스와 집중 세션 검증 계약을 주입받는다.
+   * 집중 회고 명령·조회 서비스와 집중 세션 검증 계약을 주입받는다.
    *
    * @param retrospectiveCommandService 집중 회고 명령 서비스
+   * @param retrospectiveQueryService 집중 회고 조회 서비스
    * @param focusReflectionSessionQueryService 집중 세션 회고 접근 검증 계약
    */
   public RetrospectiveFacade(
       RetrospectiveCommandService retrospectiveCommandService,
+      RetrospectiveQueryService retrospectiveQueryService,
       FocusReflectionSessionQueryService focusReflectionSessionQueryService) {
     this.retrospectiveCommandService = retrospectiveCommandService;
+    this.retrospectiveQueryService = retrospectiveQueryService;
     this.focusReflectionSessionQueryService = focusReflectionSessionQueryService;
   }
 
@@ -82,5 +87,28 @@ public class RetrospectiveFacade {
     }
 
     retrospectiveCommandService.updateReflection(command, target);
+  }
+
+  /**
+   * 인증된 사용자가 작성한 집중 회고 상세 정보를 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param recordId 조회할 집중 회고 ID
+   * @return 집중 회고 상세 조회 결과
+   * @throws BusinessException 인증 정보, recordId, 회고 존재 또는 조회 권한 검증에 실패한 경우
+   */
+  @Transactional(readOnly = true)
+  public FocusReflectionDetailResult getReflectionDetail(String userId, Long recordId) {
+    if (userId == null || userId.isBlank()) {
+      throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
+    }
+    RetrospectiveQueryService.validateRecordId(recordId);
+
+    FocusReflectionDetailResult detail = retrospectiveQueryService.getReflectionDetail(recordId);
+    if (!focusReflectionSessionQueryService.isSessionOwner(userId, detail.sessionId())) {
+      throw new BusinessException(FocusRecordErrorCode.FOCUS_RECORD_VIEW_FORBIDDEN);
+    }
+
+    return detail;
   }
 }

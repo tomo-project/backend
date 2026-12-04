@@ -19,9 +19,11 @@ import com.tomo.retrospective.entity.ReflectionDistraction;
 import com.tomo.retrospective.exception.FocusRecordErrorCode;
 import com.tomo.retrospective.service.RetrospectiveCommandService;
 import com.tomo.retrospective.service.RetrospectiveFacade;
+import com.tomo.retrospective.service.RetrospectiveQueryService;
 import com.tomo.retrospective.service.command.CreateFocusReflectionCommand;
 import com.tomo.retrospective.service.command.UpdateFocusReflectionCommand;
 import com.tomo.retrospective.service.model.FocusReflectionCreateResult;
+import com.tomo.retrospective.service.model.FocusReflectionDetailResult;
 import com.tomo.retrospective.service.model.FocusReflectionUpdateTarget;
 import com.tomo.user.entity.User;
 import jakarta.persistence.EntityManager;
@@ -64,10 +66,7 @@ class FocusReflectionPersistenceTest {
     FocusQueryService focusQueryService =
         new FocusQueryService(
             focusSessionRepository, focusRoundRepository, focusIntervalRepository, clock);
-    RetrospectiveCommandService commandService =
-        new RetrospectiveCommandService(
-            focusReflectionRepository, reflectionDistractionRepository, clock);
-    RetrospectiveFacade facade = new RetrospectiveFacade(commandService, focusQueryService);
+    RetrospectiveFacade facade = createFacade(focusQueryService, clock);
 
     // when
     FocusReflectionCreateResult result =
@@ -116,10 +115,7 @@ class FocusReflectionPersistenceTest {
     FocusQueryService focusQueryService =
         new FocusQueryService(
             focusSessionRepository, focusRoundRepository, focusIntervalRepository, clock);
-    RetrospectiveCommandService commandService =
-        new RetrospectiveCommandService(
-            focusReflectionRepository, reflectionDistractionRepository, clock);
-    RetrospectiveFacade facade = new RetrospectiveFacade(commandService, focusQueryService);
+    RetrospectiveFacade facade = createFacade(focusQueryService, clock);
     CreateFocusReflectionCommand command =
         new CreateFocusReflectionCommand(user.getId(), session.getId(), 3, null, null, "첫 회고");
     facade.createReflection(command);
@@ -148,19 +144,11 @@ class FocusReflectionPersistenceTest {
     FocusSession session =
         persistSession(
             user.getId(), "session_01J9UPD001", FocusSessionStatus.COMPLETED, sessionStartedAt);
+    Clock createClock = Clock.fixed(createdAt.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
     FocusQueryService createQueryService =
         new FocusQueryService(
-            focusSessionRepository,
-            focusRoundRepository,
-            focusIntervalRepository,
-            Clock.fixed(createdAt.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
-    RetrospectiveFacade createFacade =
-        new RetrospectiveFacade(
-            new RetrospectiveCommandService(
-                focusReflectionRepository,
-                reflectionDistractionRepository,
-                Clock.fixed(createdAt.toInstant(ZoneOffset.UTC), ZoneOffset.UTC)),
-            createQueryService);
+            focusSessionRepository, focusRoundRepository, focusIntervalRepository, createClock);
+    RetrospectiveFacade createFacade = createFacade(createQueryService, createClock);
     FocusReflectionCreateResult created =
         createFacade.createReflection(
             new CreateFocusReflectionCommand(
@@ -172,19 +160,11 @@ class FocusReflectionPersistenceTest {
                 "초기 한 줄 회고"));
     entityManager.clear();
 
+    Clock updateClock = Clock.fixed(updatedAt.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
     FocusQueryService updateQueryService =
         new FocusQueryService(
-            focusSessionRepository,
-            focusRoundRepository,
-            focusIntervalRepository,
-            Clock.fixed(updatedAt.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
-    RetrospectiveFacade updateFacade =
-        new RetrospectiveFacade(
-            new RetrospectiveCommandService(
-                focusReflectionRepository,
-                reflectionDistractionRepository,
-                Clock.fixed(updatedAt.toInstant(ZoneOffset.UTC), ZoneOffset.UTC)),
-            updateQueryService);
+            focusSessionRepository, focusRoundRepository, focusIntervalRepository, updateClock);
+    RetrospectiveFacade updateFacade = createFacade(updateQueryService, updateClock);
 
     // when
     updateFacade.updateReflection(
@@ -262,7 +242,10 @@ class FocusReflectionPersistenceTest {
     RetrospectiveCommandService commandService =
         new RetrospectiveCommandService(
             focusReflectionRepository, reflectionDistractionRepository, clock);
-    RetrospectiveFacade facade = new RetrospectiveFacade(commandService, focusQueryService);
+    RetrospectiveQueryService queryService =
+        new RetrospectiveQueryService(focusReflectionRepository, reflectionDistractionRepository);
+    RetrospectiveFacade facade =
+        new RetrospectiveFacade(commandService, queryService, focusQueryService);
     FocusReflectionCreateResult created =
         facade.createReflection(
             new CreateFocusReflectionCommand(
@@ -318,6 +301,61 @@ class FocusReflectionPersistenceTest {
     assertThat(currentDistractions)
         .extracting(ReflectionDistraction::getDistractionCode)
         .containsExactly(FocusDistractionCode.SMARTPHONE_SNS);
+  }
+
+  @Test
+  @DisplayName("작성한 집중 회고를 상세 조회하면 본인에게 상세 정보를 반환하고 타인에게는 FOCUS_RECORD_VIEW_FORBIDDEN 예외를 던진다")
+  void getsReflectionDetailForOwnerAndRejectsOtherUser() {
+    // given
+    LocalDateTime createdAt = LocalDateTime.of(2026, 10, 6, 2, 0, 0);
+    User owner = persistUser(createdAt);
+    User otherUser = persistUser(createdAt.plusMinutes(1));
+    FocusSession session =
+        persistSession(
+            owner.getId(), "session_01J9DTL001", FocusSessionStatus.COMPLETED, createdAt);
+    Clock clock = Clock.fixed(createdAt.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
+    FocusQueryService focusQueryService =
+        new FocusQueryService(
+            focusSessionRepository, focusRoundRepository, focusIntervalRepository, clock);
+    RetrospectiveFacade facade = createFacade(focusQueryService, clock);
+    FocusReflectionCreateResult created =
+        facade.createReflection(
+            new CreateFocusReflectionCommand(
+                owner.getId(),
+                session.getId(),
+                4,
+                List.of(FocusDistractionCode.FATIGUE, FocusDistractionCode.SMARTPHONE_SNS),
+                "택배 도착",
+                "계획한 내용을 대부분 완료했다."));
+    entityManager.clear();
+
+    // when
+    FocusReflectionDetailResult detail =
+        facade.getReflectionDetail(owner.getId(), created.recordId());
+    Throwable otherUserThrown =
+        catchThrowable(() -> facade.getReflectionDetail(otherUser.getId(), created.recordId()));
+
+    // then
+    assertThat(detail.sessionId()).isEqualTo(session.getId());
+    assertThat(detail.focusScore()).isEqualTo(4);
+    assertThat(detail.distractions())
+        .containsExactly(FocusDistractionCode.SMARTPHONE_SNS, FocusDistractionCode.FATIGUE);
+    assertThat(detail.otherDistraction()).isEqualTo("택배 도착");
+    assertThat(detail.note()).isEqualTo("계획한 내용을 대부분 완료했다.");
+    assertThat(otherUserThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusRecordErrorCode.FOCUS_RECORD_VIEW_FORBIDDEN));
+  }
+
+  private RetrospectiveFacade createFacade(FocusQueryService focusQueryService, Clock clock) {
+    return new RetrospectiveFacade(
+        new RetrospectiveCommandService(
+            focusReflectionRepository, reflectionDistractionRepository, clock),
+        new RetrospectiveQueryService(focusReflectionRepository, reflectionDistractionRepository),
+        focusQueryService);
   }
 
   private User persistUser(LocalDateTime createdAt) {

@@ -5,6 +5,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -21,6 +22,7 @@ import com.tomo.retrospective.service.RetrospectiveFacade;
 import com.tomo.retrospective.service.command.CreateFocusReflectionCommand;
 import com.tomo.retrospective.service.command.UpdateFocusReflectionCommand;
 import com.tomo.retrospective.service.model.FocusReflectionCreateResult;
+import com.tomo.retrospective.service.model.FocusReflectionDetailResult;
 import com.tomo.user.service.LoginSessionService;
 import io.jsonwebtoken.Jwts;
 import java.time.Clock;
@@ -48,6 +50,7 @@ import org.springframework.test.web.servlet.ResultActions;
 class RetrospectiveControllerTest {
   private static final String CREATE_PATH_TEMPLATE = "/api/v1/focus-records/{sessionId}/reflection";
   private static final String UPDATE_PATH_TEMPLATE = "/api/v1/focus-records/{recordId}/reflection";
+  private static final String DETAIL_PATH_TEMPLATE = "/api/v1/focus-records/{recordId}";
   private static final String USER_ID = "user-id";
   private static final String SESSION_ID = "session_01J9ABCDEF";
   private static final Long RECORD_ID = 1L;
@@ -566,6 +569,120 @@ class RetrospectiveControllerTest {
         .andExpect(
             jsonPath("$.error.code")
                 .value(FocusRecordErrorCode.FOCUS_RECORD_UPDATE_CONFLICT.code()));
+  }
+
+  @Test
+  @DisplayName("집중 회고 상세를 조회하면 세션 ID·점수·방해요소·기타 방해요소·한 줄 회고를 반환한다")
+  void getsFocusReflectionDetail() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(retrospectiveFacade.getReflectionDetail(USER_ID, RECORD_ID))
+        .thenReturn(
+            new FocusReflectionDetailResult(
+                SESSION_ID,
+                4,
+                List.of(FocusDistractionCode.SMARTPHONE_SNS, FocusDistractionCode.FATIGUE),
+                "택배 도착",
+                "계획한 내용을 대부분 완료했다."));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(DETAIL_PATH_TEMPLATE, RECORD_ID)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.sessionId").value(SESSION_ID))
+        .andExpect(jsonPath("$.data.focusScore").value(4))
+        .andExpect(jsonPath("$.data.distractions[0]").value("SMARTPHONE_SNS"))
+        .andExpect(jsonPath("$.data.distractions[1]").value("FATIGUE"))
+        .andExpect(jsonPath("$.data.otherDistraction").value("택배 도착"))
+        .andExpect(jsonPath("$.data.note").value("계획한 내용을 대부분 완료했다."))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    verify(retrospectiveFacade).getReflectionDetail(USER_ID, RECORD_ID);
+  }
+
+  @Test
+  @DisplayName("상세 조회 시 recordId가 숫자가 아니거나 유효하지 않으면 400 INVALID_RECORD_ID를 반환한다")
+  void returnsInvalidRecordIdOnDetailRequest() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(retrospectiveFacade.getReflectionDetail(USER_ID, 0L))
+        .thenThrow(new BusinessException(FocusRecordErrorCode.INVALID_RECORD_ID));
+
+    // when
+    ResultActions nonNumericResult =
+        mockMvc.perform(
+            get("/api/v1/focus-records/abc").header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+    ResultActions zeroIdResult =
+        mockMvc.perform(
+            get(DETAIL_PATH_TEMPLATE, 0L).header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    nonNumericResult
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value(FocusRecordErrorCode.INVALID_RECORD_ID.code()));
+    zeroIdResult
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value(FocusRecordErrorCode.INVALID_RECORD_ID.code()));
+  }
+
+  @Test
+  @DisplayName("상세 조회 요청에 인증 토큰이 없으면 401 INVALID_ACCESS_TOKEN을 반환한다")
+  void rejectsUnauthenticatedDetailRequest() throws Exception {
+    // given
+
+    // when
+    ResultActions result = mockMvc.perform(get(DETAIL_PATH_TEMPLATE, RECORD_ID));
+
+    // then
+    result
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("INVALID_ACCESS_TOKEN"));
+    verifyNoInteractions(retrospectiveFacade);
+  }
+
+  @Test
+  @DisplayName("상세 조회 권한 없음과 대상 없음 예외를 각각의 HTTP 상태와 에러 코드로 반환한다")
+  void returnsDomainErrorsOnDetailRequest() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(retrospectiveFacade.getReflectionDetail(USER_ID, RECORD_ID))
+        .thenThrow(new BusinessException(FocusRecordErrorCode.FOCUS_RECORD_VIEW_FORBIDDEN))
+        .thenThrow(new BusinessException(FocusRecordErrorCode.FOCUS_RECORD_NOT_FOUND));
+
+    // when
+    ResultActions forbiddenResult =
+        mockMvc.perform(
+            get(DETAIL_PATH_TEMPLATE, RECORD_ID)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+    ResultActions notFoundResult =
+        mockMvc.perform(
+            get(DETAIL_PATH_TEMPLATE, RECORD_ID)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+
+    // then
+    forbiddenResult
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(
+            jsonPath("$.error.code")
+                .value(FocusRecordErrorCode.FOCUS_RECORD_VIEW_FORBIDDEN.code()));
+    notFoundResult
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(
+            jsonPath("$.error.code").value(FocusRecordErrorCode.FOCUS_RECORD_NOT_FOUND.code()));
   }
 
   private String accessToken() {
