@@ -891,6 +891,170 @@ class CategoryQaIntegrationTest {
     assertThat(rowsB).containsExactly("B전공");
   }
 
+  @Test
+  @DisplayName("BE-11-1: To-do 미연결 본인 카테고리를 삭제하면 data 없이 200을 반환하고 대상만 삭제한다")
+  void deletesOwnUnlinkedCategoryWithoutDataAndPreservesOtherUser() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountA, "교양");
+    createCategory(accountB, "전공");
+    Long categoryIdA = findCategoryIdByName(accountA.userId(), "전공");
+    Long otherCategoryIdA = findCategoryIdByName(accountA.userId(), "교양");
+    Long categoryIdB = findCategoryIdByName(accountB.userId(), "전공");
+
+    // when
+    mockMvc
+        .perform(
+            delete(PATH + "/{categoryId}", categoryIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].categoryId").value(otherCategoryIdA))
+        .andExpect(jsonPath("$.data.category[0].name").value("교양"));
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].categoryId").value(categoryIdB))
+        .andExpect(jsonPath("$.data.category[0].name").value("전공"));
+
+    Integer deletedRowCount =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM category WHERE category_id = ?", Integer.class, categoryIdA);
+    List<String> rowsA =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ? ORDER BY category_id ASC",
+            String.class,
+            accountA.userId());
+    List<String> rowsB =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ? ORDER BY category_id ASC",
+            String.class,
+            accountB.userId());
+    assertThat(deletedRowCount).isZero();
+    assertThat(rowsA).containsExactly("교양");
+    assertThat(rowsB).containsExactly("전공");
+  }
+
+  @Test
+  @DisplayName("BE-11-1: 본인 카테고리를 삭제하면 본인의 미삭제 연관 To-do name만 빈 문자열로 초기화하고 B와 삭제된 To-do는 유지한다")
+  void deletesOwnCategoryAndClearsOnlyOwnActiveTodosToEmptyString() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountA, "교양");
+    createCategory(accountB, "전공");
+    Long categoryIdA = findCategoryIdByName(accountA.userId(), "전공");
+    Long otherCategoryIdA = findCategoryIdByName(accountA.userId(), "교양");
+    Long categoryIdB = findCategoryIdByName(accountB.userId(), "전공");
+
+    LocalDate dueDate = LocalDate.now(clock.withZone(KST_ZONE));
+    createTodo(accountA, "자료구조 과제", "전공", dueDate);
+    createTodo(accountA, "삭제된 전공 과제", "전공", dueDate);
+    createTodo(accountA, "영어 회화", "교양", dueDate);
+    createTodo(accountB, "B 전공 과제", "전공", dueDate);
+
+    Long activeMajorTodoIdA = findTodoIdByTitle(accountA.userId(), "자료구조 과제");
+    Long deletedMajorTodoIdA = findTodoIdByTitle(accountA.userId(), "삭제된 전공 과제");
+    Long otherCategoryTodoIdA = findTodoIdByTitle(accountA.userId(), "영어 회화");
+    Long todoIdB = findTodoIdByTitle(accountB.userId(), "B 전공 과제");
+
+    mockMvc
+        .perform(
+            delete(TODO_PATH + "/{todoId}", deletedMajorTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+
+    // when
+    mockMvc
+        .perform(
+            delete(PATH + "/{categoryId}", categoryIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].categoryId").value(otherCategoryIdA))
+        .andExpect(jsonPath("$.data.category[0].name").value("교양"));
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].categoryId").value(categoryIdB))
+        .andExpect(jsonPath("$.data.category[0].name").value("전공"));
+
+    Map<Long, String> todoNamesAfterA = fetchTodoListCategoryNames(accountA);
+    assertThat(todoNamesAfterA)
+        .containsEntry(activeMajorTodoIdA, "")
+        .containsEntry(otherCategoryTodoIdA, "교양")
+        .doesNotContainKey(deletedMajorTodoIdA);
+
+    MvcResult activeTodoDetailA =
+        mockMvc
+            .perform(
+                get(TODO_PATH + "/{todoId}", activeMajorTodoIdA)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.name").value(""))
+            .andReturn();
+    JsonNode activeTodoNameNode =
+        objectMapper
+            .readTree(activeTodoDetailA.getResponse().getContentAsString())
+            .path("data")
+            .path("name");
+    assertThat(activeTodoNameNode.isTextual()).isTrue();
+    assertThat(activeTodoNameNode.asText()).isEmpty();
+
+    mockMvc
+        .perform(
+            get(TODO_PATH + "/{todoId}", otherCategoryTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.name").value("교양"));
+
+    mockMvc
+        .perform(
+            get(TODO_PATH + "/{todoId}", todoIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.name").value("전공"));
+
+    String activeTodoDbNameA =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, activeMajorTodoIdA);
+    Map<String, Object> deletedTodoRowA =
+        jdbcTemplate.queryForMap(
+            "SELECT name, deleted_at FROM todos WHERE todo_id = ?", deletedMajorTodoIdA);
+    String todoDbNameB =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdB);
+    assertThat(activeTodoDbNameA).isNotNull().isEmpty();
+    assertThat(deletedTodoRowA.get("name")).isEqualTo("전공");
+    assertThat(deletedTodoRowA.get("deleted_at")).isNotNull();
+    assertThat(todoDbNameB).isEqualTo("전공");
+  }
+
   private void createCategory(TestAccount account, String name) throws Exception {
     mockMvc
         .perform(
@@ -943,7 +1107,9 @@ class CategoryQaIntegrationTest {
         objectMapper.readTree(result.getResponse().getContentAsString()).path("data").path("todo");
     Map<Long, String> namesById = new HashMap<>();
     for (JsonNode item : items) {
-      namesById.put(item.path("todoId").asLong(), item.path("name").asText());
+      JsonNode nameNode = item.path("name");
+      assertThat(nameNode.isTextual()).isTrue();
+      namesById.put(item.path("todoId").asLong(), nameNode.asText());
     }
     return namesById;
   }
