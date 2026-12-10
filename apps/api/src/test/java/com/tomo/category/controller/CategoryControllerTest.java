@@ -106,6 +106,56 @@ class CategoryControllerTest {
   }
 
   @Test
+  @DisplayName("유니코드 보조 문자 기준 100 코드포인트 카테고리 이름이면 200으로 생성한다")
+  void createsCategoryWith100CodePointSupplementaryCharacters() throws Exception {
+    // given
+    String token = accessToken();
+    String emojiName = "👑".repeat(100);
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"" + emojiName + "\"}"));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    verify(categoryFacade).createCategory(new CreateCategoryCommand(USER_ID, emojiName));
+  }
+
+  @Test
+  @DisplayName("유니코드 보조 문자 기준 101 코드포인트 카테고리 이름이면 400 INVALID_CATEGORY_NAME을 반환한다")
+  void rejectsCategoryNameExceeding100CodePoints() throws Exception {
+    // given
+    String token = accessToken();
+    String tooLongEmojiName = "👑".repeat(101);
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"" + tooLongEmojiName + "\"}"));
+
+    // then
+    result
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("INVALID_CATEGORY_NAME"));
+
+    verifyNoInteractions(categoryFacade);
+  }
+
+  @Test
   @DisplayName("카테고리 이름이 유효하지 않으면 400 INVALID_CATEGORY_NAME을 반환한다")
   void rejectsInvalidCategoryName() throws Exception {
     // given

@@ -3,7 +3,7 @@ package com.tomo.category.dto.request;
 import com.tomo.category.service.command.UpdateCategoryCommand;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
+import org.hibernate.validator.constraints.CodePointLength;
 
 /**
  * 카테고리 수정 요청 DTO.
@@ -17,7 +17,7 @@ public record CategoryUpdateRequest(
             example = "전공",
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
-        @Size(max = 100)
+        @CodePointLength(max = 100)
         String name) {
 
   /**
