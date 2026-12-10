@@ -458,6 +458,94 @@ class CategoryQaIntegrationTest {
     assertThat(rowsB).containsExactly("전공");
   }
 
+  @Test
+  @DisplayName("BE-09-1: 본인 카테고리 목록 조회 시 HTTP 200과 본인 카테고리만 DB와 일치하게 반환한다")
+  void returnsOnlyOwnersCategoriesMatchingDatabase() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    TestAccount accountEmpty = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountA, "어학");
+    createCategory(accountB, "운동");
+
+    List<Map<String, Object>> dbRowsA =
+        jdbcTemplate.queryForList(
+            "SELECT category_id, name FROM category WHERE users_id = ? ORDER BY category_id ASC",
+            accountA.userId());
+    List<Map<String, Object>> dbRowsB =
+        jdbcTemplate.queryForList(
+            "SELECT category_id, name FROM category WHERE users_id = ? ORDER BY category_id ASC",
+            accountB.userId());
+
+    // when
+    MvcResult resultA =
+        mockMvc
+            .perform(
+                get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andExpect(jsonPath("$.data.category.length()").value(2))
+            .andReturn();
+
+    MvcResult resultB =
+        mockMvc
+            .perform(
+                get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.category.length()").value(1))
+            .andReturn();
+
+    mockMvc
+        .perform(
+            get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountEmpty.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.category").isArray())
+        .andExpect(jsonPath("$.data.category.length()").value(0));
+
+    // then
+    JsonNode categoriesA =
+        objectMapper
+            .readTree(resultA.getResponse().getContentAsString())
+            .path("data")
+            .path("category");
+    JsonNode categoriesB =
+        objectMapper
+            .readTree(resultB.getResponse().getContentAsString())
+            .path("data")
+            .path("category");
+
+    assertThat(dbRowsA).hasSize(2);
+    assertThat(categoriesA.get(0).path("categoryId").asLong())
+        .isEqualTo(((Number) dbRowsA.get(0).get("category_id")).longValue());
+    assertThat(categoriesA.get(0).path("name").asText()).isEqualTo(dbRowsA.get(0).get("name"));
+    assertThat(categoriesA.get(1).path("categoryId").asLong())
+        .isEqualTo(((Number) dbRowsA.get(1).get("category_id")).longValue());
+    assertThat(categoriesA.get(1).path("name").asText()).isEqualTo(dbRowsA.get(1).get("name"));
+    assertThat(
+            List.of(
+                categoriesA.get(0).path("name").asText(), categoriesA.get(1).path("name").asText()))
+        .containsExactlyInAnyOrder("전공", "어학");
+
+    assertThat(dbRowsB).hasSize(1);
+    assertThat(categoriesB.get(0).path("categoryId").asLong())
+        .isEqualTo(((Number) dbRowsB.get(0).get("category_id")).longValue());
+    assertThat(categoriesB.get(0).path("name").asText()).isEqualTo("운동");
+  }
+
+  private void createCategory(TestAccount account, String name) throws Exception {
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + account.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("name", name))))
+        .andExpect(status().isOk());
+  }
+
   private TestAccount createActiveAccount() {
     Instant now = clock.instant();
     LocalDateTime nowUtc = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
