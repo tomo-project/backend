@@ -536,6 +536,92 @@ class CategoryQaIntegrationTest {
     assertThat(categoriesB.get(0).path("name").asText()).isEqualTo("운동");
   }
 
+  @Test
+  @DisplayName("BE-09-2: 타 사용자의 카테고리가 존재해도 A 목록 조회 시 HTTP 200과 A의 카테고리만 반환한다")
+  void excludesOtherUsersCategoriesFromList() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "A전용카테고리");
+    createCategory(accountB, "B전용카테고리");
+
+    Long categoryIdA =
+        jdbcTemplate.queryForObject(
+            "SELECT category_id FROM category WHERE users_id = ? AND name = ?",
+            Long.class,
+            accountA.userId(),
+            "A전용카테고리");
+    Long categoryIdB =
+        jdbcTemplate.queryForObject(
+            "SELECT category_id FROM category WHERE users_id = ? AND name = ?",
+            Long.class,
+            accountB.userId(),
+            "B전용카테고리");
+
+    // when
+    MvcResult resultA =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("userId", accountB.userId())
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.category.length()").value(1))
+            .andExpect(jsonPath("$.data.category[0].categoryId").value(categoryIdA))
+            .andExpect(jsonPath("$.data.category[0].name").value("A전용카테고리"))
+            .andReturn();
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].categoryId").value(categoryIdB))
+        .andExpect(jsonPath("$.data.category[0].name").value("B전용카테고리"));
+
+    // then
+    String responseBodyA = resultA.getResponse().getContentAsString();
+    assertThat(responseBodyA).doesNotContain("B전용카테고리");
+    assertThat(categoryIdA).isNotEqualTo(categoryIdB);
+  }
+
+  @Test
+  @DisplayName("BE-09-2: 본인 카테고리가 0건이고 타 사용자만 카테고리를 보유해도 403 없이 HTTP 200과 빈 목록을 반환한다")
+  void returnsEmptyListWhenOwnerHasNoCategoriesDespiteOtherUserData() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountB, "B전용카테고리");
+
+    // when
+    MvcResult resultA =
+        mockMvc
+            .perform(
+                get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.category").isArray())
+            .andExpect(jsonPath("$.data.category.length()").value(0))
+            .andReturn();
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].name").value("B전용카테고리"));
+
+    // then
+    assertThat(resultA.getResponse().getContentAsString()).doesNotContain("B전용카테고리");
+    Integer countA =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM category WHERE users_id = ?", Integer.class, accountA.userId());
+    Integer countB =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM category WHERE users_id = ?", Integer.class, accountB.userId());
+    assertThat(countA).isZero();
+    assertThat(countB).isEqualTo(1);
+  }
+
   private void createCategory(TestAccount account, String name) throws Exception {
     mockMvc
         .perform(
