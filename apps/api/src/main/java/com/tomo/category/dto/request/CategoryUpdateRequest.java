@@ -15,6 +15,7 @@ public record CategoryUpdateRequest(
     @Schema(
             description = "공부 카테고리 (앞뒤 공백 불가, 1~100자)",
             example = "전공",
+            maxLength = 100,
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
         @CodePointLength(max = 100)

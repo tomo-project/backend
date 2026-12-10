@@ -431,8 +431,11 @@ class CategoryQaIntegrationTest {
                   catchThrowable(
                       () -> categoryCommandService.createCategory(accountA.userId(), "전공")));
 
-      TimeUnit.MILLISECONDS.sleep(250);
-      commitWinnerLatch.countDown();
+      try {
+        awaitContendingDmlInProcessList(loser, "insert into category%");
+      } finally {
+        commitWinnerLatch.countDown();
+      }
 
       winner.get(15, TimeUnit.SECONDS);
       loserThrown = loser.get(15, TimeUnit.SECONDS);
@@ -1341,8 +1344,11 @@ class CategoryQaIntegrationTest {
                           categoryCommandService.updateCategory(
                               accountA.userId(), categoryIdA, "후행수정")));
 
-      TimeUnit.MILLISECONDS.sleep(300);
-      commitWinnerLatch.countDown();
+      try {
+        awaitContendingDmlInProcessList(loser, "update category%");
+      } finally {
+        commitWinnerLatch.countDown();
+      }
 
       winner.get(15, TimeUnit.SECONDS);
       loserThrown = loser.get(15, TimeUnit.SECONDS);
@@ -1417,8 +1423,11 @@ class CategoryQaIntegrationTest {
                           categoryCommandService.updateCategory(
                               accountA.userId(), categoryIdA, "목표이름")));
 
-      TimeUnit.MILLISECONDS.sleep(300);
-      commitWinnerLatch.countDown();
+      try {
+        awaitContendingDmlInProcessList(loser, "update category%");
+      } finally {
+        commitWinnerLatch.countDown();
+      }
 
       winner.get(15, TimeUnit.SECONDS);
       loserThrown = loser.get(15, TimeUnit.SECONDS);
@@ -1494,8 +1503,11 @@ class CategoryQaIntegrationTest {
                   catchThrowable(
                       () -> categoryCommandService.deleteCategory(accountA.userId(), categoryIdA)));
 
-      TimeUnit.MILLISECONDS.sleep(300);
-      commitWinnerLatch.countDown();
+      try {
+        awaitContendingDmlInProcessList(loser, "delete%from category%");
+      } finally {
+        commitWinnerLatch.countDown();
+      }
 
       winner.get(15, TimeUnit.SECONDS);
       loserThrown = loser.get(15, TimeUnit.SECONDS);
@@ -1533,6 +1545,27 @@ class CategoryQaIntegrationTest {
     assertThat(todoNameA).isNotNull().isEmpty();
     assertThat(rowsB).containsExactly("전공");
     assertThat(todoNameB).isEqualTo("전공");
+  }
+
+  private void awaitContendingDmlInProcessList(Future<?> contender, String sqlPattern)
+      throws InterruptedException {
+    long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (System.nanoTime() < deadlineNanos) {
+      Integer activeStatements =
+          jdbcTemplate.queryForObject(
+              "SELECT COUNT(*) FROM information_schema.processlist "
+                  + "WHERE COMMAND = 'Query' AND LOWER(INFO) LIKE ?",
+              Integer.class,
+              sqlPattern);
+      if (activeStatements != null && activeStatements > 0) {
+        return;
+      }
+      if (contender.isDone()) {
+        return;
+      }
+      TimeUnit.MILLISECONDS.sleep(20);
+    }
+    throw new AssertionError("경합 트랜잭션이 대상 DML 실행 대기에 진입하지 못했습니다: " + sqlPattern);
   }
 
   private void createCategory(TestAccount account, String name) throws Exception {
