@@ -1194,6 +1194,347 @@ class CategoryQaIntegrationTest {
     assertThat(rowsB).containsExactly("B전공");
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-34: 수정 시 101 코드포인트·공백·동명·중복 rename은 거부하고 타 사용자 이름 rename은 허용하며 연결 To-do 일관성을 유지한다")
+  void rejectsInvalidNameBoundariesAndDuplicateRenamesWhilePreservingConsistency()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountA, "어학");
+    createCategory(accountB, "B전용");
+    Long categoryIdA = findCategoryIdByName(accountA.userId(), "전공");
+    Long categoryIdB = findCategoryIdByName(accountB.userId(), "B전용");
+
+    LocalDate dueDate = LocalDate.now(clock.withZone(KST_ZONE));
+    createTodo(accountA, "자료구조 과제", "전공", dueDate);
+    createTodo(accountB, "B 과제", "B전용", dueDate);
+    Long todoIdA = findTodoIdByTitle(accountA.userId(), "자료구조 과제");
+    Long todoIdB = findTodoIdByTitle(accountB.userId(), "B 과제");
+
+    List<String> invalidNames =
+        List.of(
+            "",
+            "   ",
+            "\u00A0",
+            " 전공",
+            "전공 ",
+            " 전공 ",
+            "\t전공",
+            "전공\n",
+            "\u00A0전공",
+            "전공\u00A0",
+            "가".repeat(101),
+            "👑".repeat(101));
+
+    // when
+    for (String invalidName : invalidNames) {
+      mockMvc
+          .perform(
+              patch(PATH + "/{categoryId}", categoryIdA)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("name", invalidName))))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    for (String duplicateName : List.of("전공", "어학")) {
+      mockMvc
+          .perform(
+              patch(PATH + "/{categoryId}", categoryIdA)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("name", duplicateName))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("CATEGORY_ALREADY_EXISTS"));
+    }
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT name FROM category WHERE category_id = ?", String.class, categoryIdA))
+        .isEqualTo("전공");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdA))
+        .isEqualTo("전공");
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{categoryId}", categoryIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("name", "B전용"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    // then
+    List<String> rowsA =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ? ORDER BY category_id ASC",
+            String.class,
+            accountA.userId());
+    String todoNameA =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdA);
+    String categoryNameB =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM category WHERE category_id = ?", String.class, categoryIdB);
+    String todoNameB =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdB);
+    assertThat(rowsA).containsExactly("B전용", "어학");
+    assertThat(todoNameA).isEqualTo("B전용");
+    assertThat(categoryNameB).isEqualTo("B전용");
+    assertThat(todoNameB).isEqualTo("B전용");
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-34: 동시 카테고리 수정으로 조건부 갱신이 실패하면 409 CATEGORY_UPDATE_CONFLICT를 반환한다")
+  void throwsUpdateConflictOnConcurrentCategoryRenameRaceInMySql() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+    Long categoryIdA = findCategoryIdByName(accountA.userId(), "전공");
+    LocalDate dueDate = LocalDate.now(clock.withZone(KST_ZONE));
+    createTodo(accountA, "전공 과제", "전공", dueDate);
+    Long todoIdA = findTodoIdByTitle(accountA.userId(), "전공 과제");
+
+    CountDownLatch winnerUpdatedLatch = new CountDownLatch(1);
+    CountDownLatch commitWinnerLatch = new CountDownLatch(1);
+    TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+    // when
+    Throwable loserThrown;
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      Future<Void> winner =
+          executor.submit(
+              () -> {
+                transactionTemplate.executeWithoutResult(
+                    status -> {
+                      categoryCommandService.updateCategory(accountA.userId(), categoryIdA, "선행수정");
+                      winnerUpdatedLatch.countDown();
+                      try {
+                        assertThat(commitWinnerLatch.await(10, TimeUnit.SECONDS)).isTrue();
+                      } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(exception);
+                      }
+                    });
+                return null;
+              });
+
+      assertThat(winnerUpdatedLatch.await(5, TimeUnit.SECONDS)).isTrue();
+
+      Future<Throwable> loser =
+          executor.submit(
+              () ->
+                  catchThrowable(
+                      () ->
+                          categoryCommandService.updateCategory(
+                              accountA.userId(), categoryIdA, "후행수정")));
+
+      TimeUnit.MILLISECONDS.sleep(300);
+      commitWinnerLatch.countDown();
+
+      winner.get(15, TimeUnit.SECONDS);
+      loserThrown = loser.get(15, TimeUnit.SECONDS);
+    }
+
+    // then
+    assertThat(loserThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(CategoryErrorCode.CATEGORY_UPDATE_CONFLICT));
+
+    String categoryNameA =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM category WHERE category_id = ?", String.class, categoryIdA);
+    String todoNameA =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdA);
+    List<String> rowsB =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountB.userId());
+    assertThat(categoryNameA).isEqualTo("선행수정");
+    assertThat(todoNameA).isEqualTo("선행수정");
+    assertThat(rowsB).containsExactly("전공");
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-34: 카테고리 수정 중 UNIQUE 제약 경합이 발생하면 409 CATEGORY_UPDATE_CONFLICT를 반환한다")
+  void throwsUpdateConflictOnUniqueConstraintRaceDuringRenameInMySql() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "목표이름");
+    Long categoryIdA = findCategoryIdByName(accountA.userId(), "전공");
+    LocalDate dueDate = LocalDate.now(clock.withZone(KST_ZONE));
+    createTodo(accountA, "전공 과제", "전공", dueDate);
+    Long todoIdA = findTodoIdByTitle(accountA.userId(), "전공 과제");
+
+    CountDownLatch winnerInsertedLatch = new CountDownLatch(1);
+    CountDownLatch commitWinnerLatch = new CountDownLatch(1);
+    TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+    // when
+    Throwable loserThrown;
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      Future<Void> winner =
+          executor.submit(
+              () -> {
+                transactionTemplate.executeWithoutResult(
+                    status -> {
+                      categoryRepository.saveAndFlush(new Category(accountA.userId(), "목표이름"));
+                      winnerInsertedLatch.countDown();
+                      try {
+                        assertThat(commitWinnerLatch.await(10, TimeUnit.SECONDS)).isTrue();
+                      } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(exception);
+                      }
+                    });
+                return null;
+              });
+
+      assertThat(winnerInsertedLatch.await(5, TimeUnit.SECONDS)).isTrue();
+
+      Future<Throwable> loser =
+          executor.submit(
+              () ->
+                  catchThrowable(
+                      () ->
+                          categoryCommandService.updateCategory(
+                              accountA.userId(), categoryIdA, "목표이름")));
+
+      TimeUnit.MILLISECONDS.sleep(300);
+      commitWinnerLatch.countDown();
+
+      winner.get(15, TimeUnit.SECONDS);
+      loserThrown = loser.get(15, TimeUnit.SECONDS);
+    }
+
+    // then
+    assertThat(loserThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(CategoryErrorCode.CATEGORY_UPDATE_CONFLICT));
+
+    String categoryNameA =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM category WHERE category_id = ?", String.class, categoryIdA);
+    String todoNameA =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdA);
+    List<String> rowsB =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountB.userId());
+    assertThat(categoryNameA).isEqualTo("전공");
+    assertThat(todoNameA).isEqualTo("전공");
+    assertThat(rowsB).containsExactly("목표이름");
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-34: 카테고리 삭제 조회 후 경합은 409 CATEGORY_DELETE_CONFLICT를, 사전에 없으면 404 CATEGORY_NOT_FOUND를 반환한다")
+  void throwsDeleteConflictOnConcurrentDeleteRaceAndNotFoundAfterCommitInMySql() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+    Long categoryIdA = findCategoryIdByName(accountA.userId(), "전공");
+    LocalDate dueDate = LocalDate.now(clock.withZone(KST_ZONE));
+    createTodo(accountA, "전공 과제", "전공", dueDate);
+    createTodo(accountB, "B 전공 과제", "전공", dueDate);
+    Long todoIdA = findTodoIdByTitle(accountA.userId(), "전공 과제");
+    Long todoIdB = findTodoIdByTitle(accountB.userId(), "B 전공 과제");
+
+    CountDownLatch winnerDeletedLatch = new CountDownLatch(1);
+    CountDownLatch commitWinnerLatch = new CountDownLatch(1);
+    TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+    // when
+    Throwable loserThrown;
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      Future<Void> winner =
+          executor.submit(
+              () -> {
+                transactionTemplate.executeWithoutResult(
+                    status -> {
+                      categoryCommandService.deleteCategory(accountA.userId(), categoryIdA);
+                      winnerDeletedLatch.countDown();
+                      try {
+                        assertThat(commitWinnerLatch.await(10, TimeUnit.SECONDS)).isTrue();
+                      } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(exception);
+                      }
+                    });
+                return null;
+              });
+
+      assertThat(winnerDeletedLatch.await(5, TimeUnit.SECONDS)).isTrue();
+
+      Future<Throwable> loser =
+          executor.submit(
+              () ->
+                  catchThrowable(
+                      () -> categoryCommandService.deleteCategory(accountA.userId(), categoryIdA)));
+
+      TimeUnit.MILLISECONDS.sleep(300);
+      commitWinnerLatch.countDown();
+
+      winner.get(15, TimeUnit.SECONDS);
+      loserThrown = loser.get(15, TimeUnit.SECONDS);
+    }
+
+    mockMvc
+        .perform(
+            delete(PATH + "/{categoryId}", categoryIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("CATEGORY_NOT_FOUND"));
+
+    // then
+    assertThat(loserThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(CategoryErrorCode.CATEGORY_DELETE_CONFLICT));
+
+    Integer remainingCountA =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM category WHERE category_id = ?", Integer.class, categoryIdA);
+    String todoNameA =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdA);
+    List<String> rowsB =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountB.userId());
+    String todoNameB =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdB);
+    assertThat(remainingCountA).isZero();
+    assertThat(todoNameA).isNotNull().isEmpty();
+    assertThat(rowsB).containsExactly("전공");
+    assertThat(todoNameB).isEqualTo("전공");
+  }
+
   private void createCategory(TestAccount account, String name) throws Exception {
     mockMvc
         .perform(
