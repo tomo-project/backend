@@ -782,6 +782,115 @@ class CategoryQaIntegrationTest {
     assertThat(storedTodoCategoryName).isEqualTo(hundredEmojis);
   }
 
+  @Test
+  @DisplayName("BE-10-2: 다른 사용자 소유 카테고리 수정 시 403 CATEGORY_UPDATE_FORBIDDEN을 반환하고 B의 데이터는 유지한다")
+  void rejectsUpdatingOtherUsersCategoryWithForbiddenAndPreservesData() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "A전공");
+    createCategory(accountB, "B전공");
+    Long categoryIdA = findCategoryIdByName(accountA.userId(), "A전공");
+    Long categoryIdB = findCategoryIdByName(accountB.userId(), "B전공");
+
+    LocalDate dueDate = LocalDate.now(clock.withZone(KST_ZONE));
+    createTodo(accountA, "A 과제", "A전공", dueDate);
+    createTodo(accountB, "B 과제", "B전공", dueDate);
+    Long todoIdA = findTodoIdByTitle(accountA.userId(), "A 과제");
+    Long todoIdB = findTodoIdByTitle(accountB.userId(), "B 과제");
+
+    Object updatedAtBeforeB =
+        jdbcTemplate.queryForObject(
+            "SELECT updated_at FROM category WHERE category_id = ?", Object.class, categoryIdB);
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{categoryId}", categoryIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("name", "변조"))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("CATEGORY_UPDATE_FORBIDDEN"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].categoryId").value(categoryIdA))
+        .andExpect(jsonPath("$.data.category[0].name").value("A전공"));
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].categoryId").value(categoryIdB))
+        .andExpect(jsonPath("$.data.category[0].name").value("B전공"));
+
+    mockMvc
+        .perform(
+            get(TODO_PATH + "/{todoId}", todoIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.name").value("B전공"));
+    mockMvc
+        .perform(
+            get(TODO_PATH + "/{todoId}", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.name").value("A전공"));
+
+    Map<String, Object> categoryRowB =
+        jdbcTemplate.queryForMap(
+            "SELECT name, updated_at FROM category WHERE category_id = ?", categoryIdB);
+    String todoCategoryDbB =
+        jdbcTemplate.queryForObject(
+            "SELECT name FROM todos WHERE todo_id = ?", String.class, todoIdB);
+    assertThat(categoryRowB.get("name")).isEqualTo("B전공");
+    assertThat(categoryRowB.get("updated_at")).isEqualTo(updatedAtBeforeB);
+    assertThat(todoCategoryDbB).isEqualTo("B전공");
+  }
+
+  @Test
+  @DisplayName("BE-10-2: 존재하지 않는 카테고리 ID 수정 시 403이 아닌 404 CATEGORY_NOT_FOUND로 구분해 반환한다")
+  void returnsNotFoundWhenUpdatingNonExistentCategoryId() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "A전공");
+    createCategory(accountB, "B전공");
+    Long categoryIdA = findCategoryIdByName(accountA.userId(), "A전공");
+    Long categoryIdB = findCategoryIdByName(accountB.userId(), "B전공");
+    long nonExistentCategoryId = Math.max(categoryIdA, categoryIdB) + 999_999L;
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{categoryId}", nonExistentCategoryId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("name", "변조"))))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("CATEGORY_NOT_FOUND"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    List<String> rowsA =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountA.userId());
+    List<String> rowsB =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountB.userId());
+    assertThat(rowsA).containsExactly("A전공");
+    assertThat(rowsB).containsExactly("B전공");
+  }
+
   private void createCategory(TestAccount account, String name) throws Exception {
     mockMvc
         .perform(
