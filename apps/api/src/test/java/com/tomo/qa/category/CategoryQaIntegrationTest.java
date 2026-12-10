@@ -1,6 +1,7 @@
 package com.tomo.qa.category;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -8,7 +9,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomo.category.entity.Category;
+import com.tomo.category.exception.CategoryErrorCode;
+import com.tomo.category.repository.CategoryRepository;
+import com.tomo.category.service.CategoryCommandService;
 import com.tomo.common.auth.token.AccessTokenProvider;
+import com.tomo.common.exception.BusinessException;
 import com.tomo.user.entity.LoginSession;
 import com.tomo.user.entity.User;
 import com.tomo.user.repository.LoginSessionRepository;
@@ -20,6 +26,12 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -34,6 +46,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -46,6 +60,9 @@ class CategoryQaIntegrationTest {
   @Autowired private AccessTokenProvider accessTokenProvider;
   @Autowired private UserRepository userRepository;
   @Autowired private LoginSessionRepository loginSessionRepository;
+  @Autowired private CategoryRepository categoryRepository;
+  @Autowired private CategoryCommandService categoryCommandService;
+  @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private Clock clock;
 
@@ -242,6 +259,205 @@ class CategoryQaIntegrationTest {
     assertThat(rowsB).containsExactly("전공");
   }
 
+  @Test
+  @DisplayName("BE-08-2: 동일 사용자에게 중복 카테고리명 생성 시 409 CATEGORY_ALREADY_EXISTS를 반환하고 타 사용자 데이터는 유지한다")
+  void rejectsDuplicateCategoryNameForSameUserAndPreservesOtherUser() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String requestBody = objectMapper.writeValueAsString(Map.of("name", "전공"));
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+        .andExpect(status().isOk());
+    Long initialCategoryIdA =
+        jdbcTemplate.queryForObject(
+            "SELECT category_id FROM category WHERE users_id = ? AND name = ?",
+            Long.class,
+            accountA.userId(),
+            "전공");
+    Long initialCategoryIdB =
+        jdbcTemplate.queryForObject(
+            "SELECT category_id FROM category WHERE users_id = ? AND name = ?",
+            Long.class,
+            accountB.userId(),
+            "전공");
+
+    // when
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("CATEGORY_ALREADY_EXISTS"));
+
+    // then
+    List<Map<String, Object>> rowsA =
+        jdbcTemplate.queryForList(
+            "SELECT category_id, name FROM category WHERE users_id = ?", accountA.userId());
+    List<Map<String, Object>> rowsB =
+        jdbcTemplate.queryForList(
+            "SELECT category_id, name FROM category WHERE users_id = ?", accountB.userId());
+    assertThat(rowsA).hasSize(1);
+    assertThat(((Number) rowsA.get(0).get("category_id")).longValue())
+        .isEqualTo(initialCategoryIdA);
+    assertThat(rowsA.get(0).get("name")).isEqualTo("전공");
+    assertThat(rowsB).hasSize(1);
+    assertThat(((Number) rowsB.get(0).get("category_id")).longValue())
+        .isEqualTo(initialCategoryIdB);
+    assertThat(rowsB.get(0).get("name")).isEqualTo("전공");
+  }
+
+  @Test
+  @DisplayName("BE-08-2: 배리어로 동시 생성 요청 시 1건만 200 성공하고 패자는 409를 반환하며 최종 1건만 저장된다")
+  void handlesConcurrentHttpCategoryCreateAndKeepsSingleRow() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String requestBody = objectMapper.writeValueAsString(Map.of("name", "전공"));
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+        .andExpect(status().isOk());
+
+    CountDownLatch readyLatch = new CountDownLatch(2);
+    CountDownLatch startLatch = new CountDownLatch(1);
+    Callable<HttpOutcome> task =
+        () -> {
+          readyLatch.countDown();
+          assertThat(startLatch.await(5, TimeUnit.SECONDS)).isTrue();
+          MvcResult result =
+              mockMvc
+                  .perform(
+                      post(PATH)
+                          .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                          .contentType(MediaType.APPLICATION_JSON)
+                          .content(requestBody))
+                  .andReturn();
+          int statusCode = result.getResponse().getStatus();
+          JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+          String errorCode = body.path("error").path("code").asText(null);
+          return new HttpOutcome(statusCode, errorCode);
+        };
+
+    // when
+    List<HttpOutcome> outcomes;
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      Future<HttpOutcome> first = executor.submit(task);
+      Future<HttpOutcome> second = executor.submit(task);
+      assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+      startLatch.countDown();
+      outcomes = List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS));
+    }
+
+    // then
+    List<HttpOutcome> successes =
+        outcomes.stream().filter(outcome -> outcome.status() == 200).toList();
+    List<HttpOutcome> conflicts =
+        outcomes.stream().filter(outcome -> outcome.status() == 409).toList();
+    assertThat(successes).hasSize(1);
+    assertThat(conflicts).hasSize(1);
+    assertThat(conflicts.get(0).errorCode())
+        .isIn("CATEGORY_ALREADY_EXISTS", "CONCURRENT_REQUEST_CONFLICT");
+
+    List<String> rowsA =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountA.userId());
+    List<String> rowsB =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountB.userId());
+    assertThat(rowsA).containsExactly("전공");
+    assertThat(rowsB).containsExactly("전공");
+  }
+
+  @Test
+  @DisplayName(
+      "BE-08-2: 사전 중복 검사 통과 후 INSERT 경합으로 UNIQUE 위반이 발생하면 409 CONCURRENT_REQUEST_CONFLICT를 던진다")
+  void translatesUniqueConstraintRaceToConcurrentRequestConflict() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("name", "전공"))))
+        .andExpect(status().isOk());
+
+    CountDownLatch winnerInsertedLatch = new CountDownLatch(1);
+    CountDownLatch commitWinnerLatch = new CountDownLatch(1);
+    TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+    // when
+    Throwable loserThrown;
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      Future<Void> winner =
+          executor.submit(
+              () -> {
+                transactionTemplate.executeWithoutResult(
+                    status -> {
+                      categoryRepository.saveAndFlush(new Category(accountA.userId(), "전공"));
+                      winnerInsertedLatch.countDown();
+                      try {
+                        assertThat(commitWinnerLatch.await(10, TimeUnit.SECONDS)).isTrue();
+                      } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(exception);
+                      }
+                    });
+                return null;
+              });
+
+      assertThat(winnerInsertedLatch.await(5, TimeUnit.SECONDS)).isTrue();
+
+      Future<Throwable> loser =
+          executor.submit(
+              () ->
+                  catchThrowable(
+                      () -> categoryCommandService.createCategory(accountA.userId(), "전공")));
+
+      TimeUnit.MILLISECONDS.sleep(250);
+      commitWinnerLatch.countDown();
+
+      winner.get(15, TimeUnit.SECONDS);
+      loserThrown = loser.get(15, TimeUnit.SECONDS);
+    }
+
+    // then
+    assertThat(loserThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(CategoryErrorCode.CONCURRENT_REQUEST_CONFLICT));
+
+    List<String> rowsA =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountA.userId());
+    List<String> rowsB =
+        jdbcTemplate.queryForList(
+            "SELECT name FROM category WHERE users_id = ?", String.class, accountB.userId());
+    assertThat(rowsA).containsExactly("전공");
+    assertThat(rowsB).containsExactly("전공");
+  }
+
   private TestAccount createActiveAccount() {
     Instant now = clock.instant();
     LocalDateTime nowUtc = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
@@ -260,4 +476,6 @@ class CategoryQaIntegrationTest {
   }
 
   private record TestAccount(String userId, String accessToken) {}
+
+  private record HttpOutcome(int status, String errorCode) {}
 }
