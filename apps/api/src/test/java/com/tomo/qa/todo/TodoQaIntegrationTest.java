@@ -2,6 +2,7 @@ package com.tomo.qa.todo;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -554,6 +555,204 @@ class TodoQaIntegrationTest {
     assertThat(countB).isEqualTo(1);
   }
 
+  @Test
+  @DisplayName("BE-13-1: 알림이 설정된 본인 미완료 To-do 상세 조회 시 원본 DB와 모든 필드가 일치하고 원본이 변경되지 않는다")
+  void returnsOwnedIncompleteTodoDetailWithReminderAndPreservesOriginalRow() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    Instant reminderInstant =
+        clock.instant().plus(3, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
+    OffsetDateTime kstReminderAt = OffsetDateTime.ofInstant(reminderInstant, KST_ZONE);
+
+    createTodoWithReminder(
+        accountA, "운영체제 프로세스 정리", "전공", "HIGH", "2026-12-15", 90, kstReminderAt.toString());
+    createTodo(accountB, "B 대조군 과제", "전공", "LOW", "2026-12-20", 25);
+
+    Map<String, Object> beforeRowA = findSingleTodoRow(accountA.userId());
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+    long todoIdA = ((Number) beforeRowA.get("todo_id")).longValue();
+
+    // when
+    MvcResult detailResult =
+        mockMvc
+            .perform(
+                get(PATH + "/{todoId}", todoIdA)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andExpect(jsonPath("$.data.title").value("운영체제 프로세스 정리"))
+            .andExpect(jsonPath("$.data.name").value("전공"))
+            .andExpect(jsonPath("$.data.category").doesNotExist())
+            .andExpect(jsonPath("$.data.priority").value("HIGH"))
+            .andExpect(jsonPath("$.data.estimatedMinutes").value(90))
+            .andExpect(jsonPath("$.data.dueDate").value("2026-12-15"))
+            .andExpect(jsonPath("$.data.completed").value(false))
+            .andReturn();
+
+    // then
+    JsonNode detailData =
+        objectMapper.readTree(detailResult.getResponse().getContentAsString()).path("data");
+    assertThat(detailData.path("title").asText()).isEqualTo(beforeRowA.get("title"));
+    assertThat(detailData.path("name").asText()).isEqualTo(beforeRowA.get("name"));
+    assertThat(detailData.path("priority").asText()).isEqualTo(beforeRowA.get("priority"));
+    assertThat(detailData.path("estimatedMinutes").asInt())
+        .isEqualTo(((Number) beforeRowA.get("estimated_minutes")).intValue());
+    assertThat(LocalDate.parse(detailData.path("dueDate").asText()))
+        .isEqualTo(toLocalDate(beforeRowA.get("due_date")));
+    assertThat(OffsetDateTime.parse(detailData.path("reminderAt").asText()).toInstant())
+        .isEqualTo(toLocalDateTime(beforeRowA.get("reminder_at")).toInstant(ZoneOffset.UTC));
+    assertThat(detailData.path("completed").asBoolean())
+        .isEqualTo(beforeRowA.get("completed_at") != null);
+
+    Map<String, Object> afterRowA = findTodoRowById(todoIdA);
+    Map<String, Object> afterRowB = findSingleTodoRow(accountB.userId());
+    assertThat(afterRowA).isEqualTo(beforeRowA);
+    assertThat(afterRowB).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName("BE-13-1: 알림이 없는 본인 미완료 To-do 상세 조회 시 reminderAt을 null로 반환하고 원본을 변경하지 않는다")
+  void returnsOwnedIncompleteTodoDetailWithNullReminderAndPreservesOriginalRow() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "교양");
+    createCategory(accountB, "교양");
+
+    createTodo(accountA, "철학 에세이 초안 작성", "교양", "MEDIUM", "2026-12-18", 45);
+    createTodo(accountB, "B 대조군 과제", "교양", "HIGH", "2026-12-19", 50);
+
+    Map<String, Object> beforeRowA = findSingleTodoRow(accountA.userId());
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+    long todoIdA = ((Number) beforeRowA.get("todo_id")).longValue();
+
+    // when
+    MvcResult detailResult =
+        mockMvc
+            .perform(
+                get(PATH + "/{todoId}", todoIdA)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.title").value("철학 에세이 초안 작성"))
+            .andExpect(jsonPath("$.data.name").value("교양"))
+            .andExpect(jsonPath("$.data.category").doesNotExist())
+            .andExpect(jsonPath("$.data.priority").value("MEDIUM"))
+            .andExpect(jsonPath("$.data.estimatedMinutes").value(45))
+            .andExpect(jsonPath("$.data.dueDate").value("2026-12-18"))
+            .andExpect(jsonPath("$.data.completed").value(false))
+            .andReturn();
+
+    // then
+    JsonNode detailData =
+        objectMapper.readTree(detailResult.getResponse().getContentAsString()).path("data");
+    assertThat(detailData.has("reminderAt")).isTrue();
+    assertThat(detailData.get("reminderAt").isNull()).isTrue();
+    assertThat(beforeRowA.get("reminder_at")).isNull();
+    assertThat(beforeRowA.get("completed_at")).isNull();
+
+    Map<String, Object> afterRowA = findTodoRowById(todoIdA);
+    Map<String, Object> afterRowB = findSingleTodoRow(accountB.userId());
+    assertThat(afterRowA).isEqualTo(beforeRowA);
+    assertThat(afterRowB).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName("BE-13-1: 완료된 본인 To-do 상세 조회 시 completed=true와 알림 유무별 필드가 원본 DB와 일치하고 원본을 변경하지 않는다")
+  void returnsOwnedCompletedTodoDetailWithAndWithoutReminderAndPreservesOriginalRows()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "알고리즘");
+    createCategory(accountB, "알고리즘");
+
+    Instant reminderInstant =
+        clock.instant().plus(4, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
+    OffsetDateTime kstReminderAt = OffsetDateTime.ofInstant(reminderInstant, KST_ZONE);
+
+    createTodo(accountA, "완료된 알림 없음 과제", "알고리즘", "LOW", "2026-12-11", 30);
+    createTodoWithReminder(
+        accountA, "완료된 알림 포함 과제", "알고리즘", "HIGH", "2026-12-12", 120, kstReminderAt.toString());
+    createTodo(accountB, "B 미완료 대조군", "알고리즘", "MEDIUM", "2026-12-13", 40);
+
+    List<Map<String, Object>> createdRowsA =
+        jdbcTemplate.queryForList(
+            "SELECT todo_id FROM todos WHERE users_id = ? ORDER BY todo_id ASC", accountA.userId());
+    assertThat(createdRowsA).hasSize(2);
+    long noReminderTodoId = ((Number) createdRowsA.get(0).get("todo_id")).longValue();
+    long withReminderTodoId = ((Number) createdRowsA.get(1).get("todo_id")).longValue();
+
+    updateTodoCompletion(accountA, noReminderTodoId, true);
+    updateTodoCompletion(accountA, withReminderTodoId, true);
+
+    Map<String, Object> beforeNoReminderRow = findTodoRowById(noReminderTodoId);
+    Map<String, Object> beforeWithReminderRow = findTodoRowById(withReminderTodoId);
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+
+    // when
+    MvcResult noReminderDetailResult =
+        mockMvc
+            .perform(
+                get(PATH + "/{todoId}", noReminderTodoId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.title").value("완료된 알림 없음 과제"))
+            .andExpect(jsonPath("$.data.name").value("알고리즘"))
+            .andExpect(jsonPath("$.data.category").doesNotExist())
+            .andExpect(jsonPath("$.data.priority").value("LOW"))
+            .andExpect(jsonPath("$.data.estimatedMinutes").value(30))
+            .andExpect(jsonPath("$.data.dueDate").value("2026-12-11"))
+            .andExpect(jsonPath("$.data.completed").value(true))
+            .andReturn();
+
+    MvcResult withReminderDetailResult =
+        mockMvc
+            .perform(
+                get(PATH + "/{todoId}", withReminderTodoId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.title").value("완료된 알림 포함 과제"))
+            .andExpect(jsonPath("$.data.name").value("알고리즘"))
+            .andExpect(jsonPath("$.data.category").doesNotExist())
+            .andExpect(jsonPath("$.data.priority").value("HIGH"))
+            .andExpect(jsonPath("$.data.estimatedMinutes").value(120))
+            .andExpect(jsonPath("$.data.dueDate").value("2026-12-12"))
+            .andExpect(jsonPath("$.data.completed").value(true))
+            .andReturn();
+
+    // then
+    JsonNode noReminderData =
+        objectMapper
+            .readTree(noReminderDetailResult.getResponse().getContentAsString())
+            .path("data");
+    assertThat(noReminderData.has("reminderAt")).isTrue();
+    assertThat(noReminderData.get("reminderAt").isNull()).isTrue();
+    assertThat(beforeNoReminderRow.get("completed_at")).isNotNull();
+    assertThat(beforeNoReminderRow.get("reminder_at")).isNull();
+
+    JsonNode withReminderData =
+        objectMapper
+            .readTree(withReminderDetailResult.getResponse().getContentAsString())
+            .path("data");
+    assertThat(OffsetDateTime.parse(withReminderData.path("reminderAt").asText()).toInstant())
+        .isEqualTo(
+            toLocalDateTime(beforeWithReminderRow.get("reminder_at")).toInstant(ZoneOffset.UTC));
+    assertThat(beforeWithReminderRow.get("completed_at")).isNotNull();
+
+    assertThat(findTodoRowById(noReminderTodoId)).isEqualTo(beforeNoReminderRow);
+    assertThat(findTodoRowById(withReminderTodoId)).isEqualTo(beforeWithReminderRow);
+    assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
+  }
+
   private Map<String, Object> validCreatePayload() {
     Map<String, Object> body = new HashMap<>();
     body.put("title", "자료구조 2장 학습");
@@ -572,12 +771,27 @@ class TodoQaIntegrationTest {
       String dueDate,
       int estimatedMinutes)
       throws Exception {
+    createTodoWithReminder(account, title, categoryName, priority, dueDate, estimatedMinutes, null);
+  }
+
+  private void createTodoWithReminder(
+      TestAccount account,
+      String title,
+      String categoryName,
+      String priority,
+      String dueDate,
+      int estimatedMinutes,
+      String reminderAt)
+      throws Exception {
     Map<String, Object> body = new HashMap<>();
     body.put("title", title);
     body.put("name", categoryName);
     body.put("priority", priority);
     body.put("dueDate", dueDate);
     body.put("estimatedMinutes", estimatedMinutes);
+    if (reminderAt != null) {
+      body.put("reminderAt", reminderAt);
+    }
     mockMvc
         .perform(
             post(PATH)
@@ -585,6 +799,38 @@ class TodoQaIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(body)))
         .andExpect(status().isOk());
+  }
+
+  private void updateTodoCompletion(TestAccount account, long todoId, boolean isCompleted)
+      throws Exception {
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + account.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", isCompleted))))
+        .andExpect(status().isOk());
+  }
+
+  private Map<String, Object> findSingleTodoRow(String userId) {
+    List<Map<String, Object>> rows =
+        jdbcTemplate.queryForList(
+            "SELECT todo_id, users_id, title, name, priority, due_date, estimated_minutes, "
+                + "reminder_at, reminder_activated_at, completed_at, deleted_at, "
+                + "created_at, updated_at "
+                + "FROM todos WHERE users_id = ?",
+            userId);
+    assertThat(rows).hasSize(1);
+    return rows.get(0);
+  }
+
+  private Map<String, Object> findTodoRowById(long todoId) {
+    return jdbcTemplate.queryForMap(
+        "SELECT todo_id, users_id, title, name, priority, due_date, estimated_minutes, "
+            + "reminder_at, reminder_activated_at, completed_at, deleted_at, "
+            + "created_at, updated_at "
+            + "FROM todos WHERE todo_id = ?",
+        todoId);
   }
 
   private void createCategory(TestAccount account, String name) throws Exception {
