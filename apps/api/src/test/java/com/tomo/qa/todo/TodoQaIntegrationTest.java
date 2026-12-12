@@ -2858,6 +2858,196 @@ class TodoQaIntegrationTest {
     assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-18-1: 캘린더 기간 조회 시 startDate~endDate 경계 포함 본인 미삭제 To-do만 dueDate ASC→createdAt DESC→priority→id DESC 순으로 반환하고 경계 밖·타인·삭제 데이터는 제외한다")
+  void returnsCalendarTodosInRangeSortedAndExcludesOutOfRangeDeletedAndOtherUsers()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    long todoOutBefore =
+        createTodoAndGetId(accountA, "경계 이전 11/30", "전공", "HIGH", "2026-11-30", 30, null);
+    long todoDec01 =
+        createTodoAndGetId(accountA, "12월 1일 완료 과제", "전공", "MEDIUM", "2026-12-01", 60, null);
+    updateTodoCompletion(accountA, todoDec01, true);
+
+    long todoDec15SameTimeHighFirst =
+        createTodoAndGetId(accountA, "12월 15일 HIGH 선행", "전공", "HIGH", "2026-12-15", 45, null);
+    long todoDec15SameTimeHighSecond =
+        createTodoAndGetId(accountA, "12월 15일 HIGH 후행", "전공", "HIGH", "2026-12-15", 45, null);
+    long todoDec15SameTimeLow =
+        createTodoAndGetId(accountA, "12월 15일 LOW 동일시각", "전공", "LOW", "2026-12-15", 45, null);
+    long todoDec15Newer =
+        createTodoAndGetId(accountA, "12월 15일 최신 생성", "전공", "LOW", "2026-12-15", 20, null);
+    long todoDec15Deleted =
+        createTodoAndGetId(accountA, "12월 15일 삭제됨", "전공", "HIGH", "2026-12-15", 30, null);
+    mockMvc
+        .perform(
+            delete(PATH + "/{todoId}", todoDec15Deleted)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+
+    LocalDateTime sameCreatedAt = LocalDateTime.of(2026, 12, 1, 10, 0, 0);
+    LocalDateTime newerCreatedAt = LocalDateTime.of(2026, 12, 1, 12, 0, 0);
+    jdbcTemplate.update(
+        "UPDATE todos SET created_at = ? WHERE todo_id IN (?, ?, ?)",
+        sameCreatedAt,
+        todoDec15SameTimeHighFirst,
+        todoDec15SameTimeHighSecond,
+        todoDec15SameTimeLow);
+    jdbcTemplate.update(
+        "UPDATE todos SET created_at = ? WHERE todo_id = ?", newerCreatedAt, todoDec15Newer);
+
+    long todoDec31 =
+        createTodoAndGetId(accountA, "12월 31일 마감 과제", "전공", "LOW", "2026-12-31", 50, null);
+    long todoOutAfter =
+        createTodoAndGetId(accountA, "경계 이후 1/1", "전공", "HIGH", "2027-01-01", 30, null);
+    long todoBDec15 =
+        createTodoAndGetId(accountB, "B 12월 15일 과제", "전공", "HIGH", "2026-12-15", 60, null);
+
+    Map<String, Object> beforeRowB = findTodoRowById(todoBDec15);
+
+    // when
+    MvcResult resultA =
+        mockMvc
+            .perform(
+                get("/api/v1/calendar")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                    .param("startDate", "2026-12-01")
+                    .param("endDate", "2026-12-31"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andExpect(jsonPath("$.data.todo.length()").value(6))
+            .andExpect(jsonPath("$.data.todo[0].todoId").value(todoDec01))
+            .andExpect(jsonPath("$.data.todo[0].date").value("2026-12-01"))
+            .andExpect(jsonPath("$.data.todo[0].title").value("12월 1일 완료 과제"))
+            .andExpect(jsonPath("$.data.todo[0].isCompleted").value(true))
+            .andExpect(jsonPath("$.data.todo[1].todoId").value(todoDec15Newer))
+            .andExpect(jsonPath("$.data.todo[1].date").value("2026-12-15"))
+            .andExpect(jsonPath("$.data.todo[1].title").value("12월 15일 최신 생성"))
+            .andExpect(jsonPath("$.data.todo[1].isCompleted").value(false))
+            .andExpect(jsonPath("$.data.todo[2].todoId").value(todoDec15SameTimeHighSecond))
+            .andExpect(jsonPath("$.data.todo[2].date").value("2026-12-15"))
+            .andExpect(jsonPath("$.data.todo[2].title").value("12월 15일 HIGH 후행"))
+            .andExpect(jsonPath("$.data.todo[2].isCompleted").value(false))
+            .andExpect(jsonPath("$.data.todo[3].todoId").value(todoDec15SameTimeHighFirst))
+            .andExpect(jsonPath("$.data.todo[3].date").value("2026-12-15"))
+            .andExpect(jsonPath("$.data.todo[3].title").value("12월 15일 HIGH 선행"))
+            .andExpect(jsonPath("$.data.todo[3].isCompleted").value(false))
+            .andExpect(jsonPath("$.data.todo[4].todoId").value(todoDec15SameTimeLow))
+            .andExpect(jsonPath("$.data.todo[4].date").value("2026-12-15"))
+            .andExpect(jsonPath("$.data.todo[4].title").value("12월 15일 LOW 동일시각"))
+            .andExpect(jsonPath("$.data.todo[4].isCompleted").value(false))
+            .andExpect(jsonPath("$.data.todo[5].todoId").value(todoDec31))
+            .andExpect(jsonPath("$.data.todo[5].date").value("2026-12-31"))
+            .andExpect(jsonPath("$.data.todo[5].title").value("12월 31일 마감 과제"))
+            .andExpect(jsonPath("$.data.todo[5].isCompleted").value(false))
+            .andReturn();
+
+    // then
+    List<Long> returnedIdsA = extractTodoIds(resultA);
+    assertThat(returnedIdsA)
+        .containsExactly(
+            todoDec01,
+            todoDec15Newer,
+            todoDec15SameTimeHighSecond,
+            todoDec15SameTimeHighFirst,
+            todoDec15SameTimeLow,
+            todoDec31)
+        .doesNotContain(todoOutBefore, todoOutAfter, todoDec15Deleted, todoBDec15);
+
+    JsonNode todoNodesA =
+        objectMapper.readTree(resultA.getResponse().getContentAsString()).path("data").path("todo");
+    for (JsonNode item : todoNodesA) {
+      Map<String, Object> dbRow = findTodoRowById(item.path("todoId").asLong());
+      assertThat(item.path("date").asText())
+          .isEqualTo(toLocalDate(dbRow.get("due_date")).toString());
+      assertThat(item.path("title").asText()).isEqualTo(dbRow.get("title"));
+      assertThat(item.path("isCompleted").asBoolean()).isEqualTo(dbRow.get("completed_at") != null);
+    }
+
+    mockMvc
+        .perform(
+            get("/api/v1/calendar")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken())
+                .param("startDate", "2026-12-01")
+                .param("endDate", "2026-12-31"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todo.length()").value(1))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(todoBDec15))
+        .andExpect(jsonPath("$.data.todo[0].date").value("2026-12-15"))
+        .andExpect(jsonPath("$.data.todo[0].title").value("B 12월 15일 과제"))
+        .andExpect(jsonPath("$.data.todo[0].isCompleted").value(false));
+    assertThat(findTodoRowById(todoBDec15)).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-18-1: 캘린더 조회에서 startDate·endDate 누락 또는 역전 기간 요청 시 400 INVALID_REQUEST를 반환하고 데이터를 유지한다")
+  void rejectsCalendarQueryWhenDatesMissingOrReversed() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    long todoIdA = createTodoAndGetId(accountA, "A 캘린더 원본", "전공", "HIGH", "2026-12-15", 60, null);
+    long todoIdB = createTodoAndGetId(accountB, "B 캘린더 대조군", "전공", "LOW", "2026-12-15", 30, null);
+    Map<String, Object> beforeRowA = findTodoRowById(todoIdA);
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+
+    // when
+    mockMvc
+        .perform(
+            get("/api/v1/calendar")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .param("endDate", "2026-12-31"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    mockMvc
+        .perform(
+            get("/api/v1/calendar")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .param("startDate", "2026-12-01"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    mockMvc
+        .perform(
+            get("/api/v1/calendar")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    mockMvc
+        .perform(
+            get("/api/v1/calendar")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .param("startDate", "2026-12-31")
+                .param("endDate", "2026-12-01"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    // then
+    assertThat(findTodoRowById(todoIdA)).isEqualTo(beforeRowA);
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
   private MvcResult performConcurrentCompletion(
       TestAccount account,
       long todoId,
