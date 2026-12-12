@@ -43,6 +43,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -864,6 +865,459 @@ class TodoQaIntegrationTest {
     assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-14-1: date·status(TODAY/EXPECTED)·filter(REMINDER/NO_REMINDER) 단독·조합 조건과 본인 미삭제 필터를 정확히 적용한다")
+  void filtersTodoListByDateStatusAndReminderAndExcludesDeletedAndOtherUsers() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    LocalDate kstToday = LocalDate.now(KST_ZONE);
+    LocalDate yesterday = kstToday.minusDays(1);
+    LocalDate tomorrow = kstToday.plusDays(1);
+    LocalDate nextWeek = kstToday.plusDays(7);
+    String futureReminder =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(6, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+
+    long yesterdayNoReminderId =
+        createTodoAndGetId(accountA, "어제 과제", "전공", "LOW", yesterday.toString(), 20, null);
+    long todayWithReminderId =
+        createTodoAndGetId(
+            accountA, "오늘 알림 과제", "전공", "HIGH", kstToday.toString(), 40, futureReminder);
+    long todayDeletedId =
+        createTodoAndGetId(accountA, "오늘 삭제 과제", "전공", "HIGH", kstToday.toString(), 15, null);
+    long tomorrowNoReminderId =
+        createTodoAndGetId(accountA, "내일 일반 과제", "전공", "MEDIUM", tomorrow.toString(), 50, null);
+    long nextWeekWithReminderId =
+        createTodoAndGetId(
+            accountA, "다음주 알림 과제", "전공", "HIGH", nextWeek.toString(), 80, futureReminder);
+
+    createTodoAndGetId(accountB, "B 오늘 과제", "전공", "HIGH", kstToday.toString(), 30, futureReminder);
+    createTodoAndGetId(accountB, "B 내일 과제", "전공", "LOW", tomorrow.toString(), 25, null);
+
+    mockMvc
+        .perform(
+            delete(PATH + "/{todoId}", todayDeletedId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+
+    List<Map<String, Object>> beforeRowsB =
+        jdbcTemplate.queryForList(
+            "SELECT todo_id, title, due_date, updated_at FROM todos WHERE users_id = ? ORDER BY todo_id ASC",
+            accountB.userId());
+
+    // when
+    MvcResult allResult =
+        mockMvc
+            .perform(
+                get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.page").value(0))
+            .andExpect(jsonPath("$.data.size").value(20))
+            .andExpect(jsonPath("$.data.totalElements").value(4))
+            .andExpect(jsonPath("$.data.todo[0].name").value("전공"))
+            .andExpect(jsonPath("$.data.todo[0].category").doesNotExist())
+            .andReturn();
+
+    MvcResult dateOnlyResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("date", tomorrow.toString())
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    MvcResult statusTodayDefaultResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "TODAY")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    MvcResult statusTodayWithDateResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "TODAY")
+                    .param("date", tomorrow.toString())
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    MvcResult statusExpectedDefaultResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(2))
+            .andReturn();
+
+    MvcResult statusExpectedWithDateResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("date", tomorrow.toString())
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    MvcResult reminderOnlyResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("filter", "REMINDER")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(2))
+            .andReturn();
+
+    MvcResult noReminderOnlyResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("filter", "NO_REMINDER")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(2))
+            .andReturn();
+
+    MvcResult expectedWithReminderResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("filter", "REMINDER")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    MvcResult expectedNoReminderResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("filter", "NO_REMINDER")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    // then
+    assertThat(extractTodoIds(allResult))
+        .containsExactlyInAnyOrder(
+            yesterdayNoReminderId,
+            todayWithReminderId,
+            tomorrowNoReminderId,
+            nextWeekWithReminderId);
+    assertThat(extractTodoIds(dateOnlyResult)).containsExactly(tomorrowNoReminderId);
+    assertThat(extractTodoIds(statusTodayDefaultResult)).containsExactly(todayWithReminderId);
+    assertThat(extractTodoIds(statusTodayWithDateResult)).containsExactly(tomorrowNoReminderId);
+    assertThat(extractTodoIds(statusExpectedDefaultResult))
+        .containsExactlyInAnyOrder(tomorrowNoReminderId, nextWeekWithReminderId);
+    assertThat(extractTodoIds(statusExpectedWithDateResult))
+        .containsExactly(nextWeekWithReminderId);
+    assertThat(extractTodoIds(reminderOnlyResult))
+        .containsExactlyInAnyOrder(todayWithReminderId, nextWeekWithReminderId);
+    assertThat(extractTodoIds(noReminderOnlyResult))
+        .containsExactlyInAnyOrder(yesterdayNoReminderId, tomorrowNoReminderId);
+    assertThat(extractTodoIds(expectedWithReminderResult)).containsExactly(nextWeekWithReminderId);
+    assertThat(extractTodoIds(expectedNoReminderResult)).containsExactly(tomorrowNoReminderId);
+
+    List<Map<String, Object>> afterRowsB =
+        jdbcTemplate.queryForList(
+            "SELECT todo_id, title, due_date, updated_at FROM todos WHERE users_id = ? ORDER BY todo_id ASC",
+            accountB.userId());
+    assertThat(afterRowsB).isEqualTo(beforeRowsB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-14-1: 기본·ESTIMATED_MINUTES·PRIORITY 정렬과 동률 타이브레이커(createdAt·priority·id)를 명세 순서대로 적용한다")
+  void sortsTodoListByDefaultEstimatedMinutesAndPriorityWithExactTieBreakers() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "정렬카테고리");
+    createCategory(accountB, "정렬카테고리");
+
+    long t0OldHigh30 = createTodoAndGetId(accountA, "T0", "정렬카테고리", "HIGH", "2026-12-20", 30, null);
+    long t1OldHigh60 = createTodoAndGetId(accountA, "T1", "정렬카테고리", "HIGH", "2026-12-20", 60, null);
+    long t2MidLow30 = createTodoAndGetId(accountA, "T2", "정렬카테고리", "LOW", "2026-12-20", 30, null);
+    long t3MidHigh30LowerId =
+        createTodoAndGetId(accountA, "T3", "정렬카테고리", "HIGH", "2026-12-20", 30, null);
+    long t4MidHigh30HigherId =
+        createTodoAndGetId(accountA, "T4", "정렬카테고리", "HIGH", "2026-12-20", 30, null);
+    long t5MidMedium15 =
+        createTodoAndGetId(accountA, "T5", "정렬카테고리", "MEDIUM", "2026-12-20", 15, null);
+    long t6NewLow90 = createTodoAndGetId(accountA, "T6", "정렬카테고리", "LOW", "2026-12-20", 90, null);
+    createTodoAndGetId(accountB, "B 정렬 대조군", "정렬카테고리", "HIGH", "2026-12-20", 10, null);
+
+    LocalDateTime t1Time = LocalDateTime.of(2026, 12, 1, 10, 0, 0);
+    LocalDateTime t2Time = LocalDateTime.of(2026, 12, 1, 11, 0, 0);
+    LocalDateTime t3Time = LocalDateTime.of(2026, 12, 1, 12, 0, 0);
+    jdbcTemplate.update(
+        "UPDATE todos SET created_at = ? WHERE todo_id IN (?, ?)",
+        t1Time,
+        t0OldHigh30,
+        t1OldHigh60);
+    jdbcTemplate.update(
+        "UPDATE todos SET created_at = ? WHERE todo_id IN (?, ?, ?, ?)",
+        t2Time,
+        t2MidLow30,
+        t3MidHigh30LowerId,
+        t4MidHigh30HigherId,
+        t5MidMedium15);
+    jdbcTemplate.update("UPDATE todos SET created_at = ? WHERE todo_id = ?", t3Time, t6NewLow90);
+
+    // when
+    MvcResult defaultSortResult =
+        mockMvc
+            .perform(
+                get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(7))
+            .andReturn();
+
+    MvcResult estimatedMinutesSortResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("sort", "ESTIMATED_MINUTES")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(7))
+            .andReturn();
+
+    MvcResult prioritySortResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("sort", "PRIORITY")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(7))
+            .andReturn();
+
+    // then
+    assertThat(extractTodoIds(defaultSortResult))
+        .containsExactly(
+            t6NewLow90,
+            t4MidHigh30HigherId,
+            t3MidHigh30LowerId,
+            t5MidMedium15,
+            t2MidLow30,
+            t1OldHigh60,
+            t0OldHigh30);
+    assertThat(extractTodoIds(estimatedMinutesSortResult))
+        .containsExactly(
+            t5MidMedium15,
+            t4MidHigh30HigherId,
+            t3MidHigh30LowerId,
+            t2MidLow30,
+            t0OldHigh30,
+            t1OldHigh60,
+            t6NewLow90);
+    assertThat(extractTodoIds(prioritySortResult))
+        .containsExactly(
+            t4MidHigh30HigherId,
+            t3MidHigh30LowerId,
+            t1OldHigh60,
+            t0OldHigh30,
+            t5MidMedium15,
+            t6NewLow90,
+            t2MidLow30);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-14-1: 기본 page=0·size=20과 page=0·size=2 조합 페이지네이션 및 totalElements·name 필드를 일관 반환한다")
+  void paginatesTodoListWithDefaultsAndCombinedFilters() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "페이지카테고리");
+    createCategory(accountB, "페이지카테고리");
+
+    LocalDate futureDue = LocalDate.now(KST_ZONE).plusDays(5);
+    String futureReminder =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(8, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+
+    long id1 =
+        createTodoAndGetId(
+            accountA, "과제 1", "페이지카테고리", "LOW", futureDue.toString(), 50, futureReminder);
+    long id2 =
+        createTodoAndGetId(
+            accountA, "과제 2", "페이지카테고리", "HIGH", futureDue.toString(), 10, futureReminder);
+    long id3 =
+        createTodoAndGetId(
+            accountA, "과제 3", "페이지카테고리", "MEDIUM", futureDue.toString(), 30, futureReminder);
+    long id4 =
+        createTodoAndGetId(
+            accountA, "과제 4", "페이지카테고리", "HIGH", futureDue.toString(), 20, futureReminder);
+    long id5 =
+        createTodoAndGetId(
+            accountA, "과제 5", "페이지카테고리", "LOW", futureDue.toString(), 40, futureReminder);
+    createTodoAndGetId(
+        accountB, "B 과제 1", "페이지카테고리", "HIGH", futureDue.toString(), 5, futureReminder);
+    createTodoAndGetId(
+        accountB, "B 과제 2", "페이지카테고리", "HIGH", futureDue.toString(), 15, futureReminder);
+
+    // when
+    MvcResult defaultPageResult =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("filter", "REMINDER")
+                    .param("sort", "ESTIMATED_MINUTES")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.page").value(0))
+            .andExpect(jsonPath("$.data.size").value(20))
+            .andExpect(jsonPath("$.data.totalElements").value(5))
+            .andExpect(jsonPath("$.data.todo.length()").value(5))
+            .andReturn();
+
+    MvcResult page0Result =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("filter", "REMINDER")
+                    .param("sort", "ESTIMATED_MINUTES")
+                    .param("page", "0")
+                    .param("size", "2")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.page").value(0))
+            .andExpect(jsonPath("$.data.size").value(2))
+            .andExpect(jsonPath("$.data.totalElements").value(5))
+            .andExpect(jsonPath("$.data.todo[0].name").value("페이지카테고리"))
+            .andExpect(jsonPath("$.data.todo[0].category").doesNotExist())
+            .andReturn();
+
+    MvcResult page1Result =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("filter", "REMINDER")
+                    .param("sort", "ESTIMATED_MINUTES")
+                    .param("page", "1")
+                    .param("size", "2")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.page").value(1))
+            .andExpect(jsonPath("$.data.size").value(2))
+            .andExpect(jsonPath("$.data.totalElements").value(5))
+            .andReturn();
+
+    MvcResult page2Result =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("filter", "REMINDER")
+                    .param("sort", "ESTIMATED_MINUTES")
+                    .param("page", "2")
+                    .param("size", "2")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.page").value(2))
+            .andExpect(jsonPath("$.data.size").value(2))
+            .andExpect(jsonPath("$.data.totalElements").value(5))
+            .andReturn();
+
+    MvcResult page3Result =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("filter", "REMINDER")
+                    .param("sort", "ESTIMATED_MINUTES")
+                    .param("page", "3")
+                    .param("size", "2")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.page").value(3))
+            .andExpect(jsonPath("$.data.size").value(2))
+            .andExpect(jsonPath("$.data.totalElements").value(5))
+            .andExpect(jsonPath("$.data.todo.length()").value(0))
+            .andReturn();
+
+    // then
+    List<Long> expectedOrder = List.of(id2, id4, id3, id5, id1);
+    assertThat(extractTodoIds(defaultPageResult)).containsExactlyElementsOf(expectedOrder);
+    assertThat(extractTodoIds(page0Result)).containsExactly(id2, id4);
+    assertThat(extractTodoIds(page1Result)).containsExactly(id3, id5);
+    assertThat(extractTodoIds(page2Result)).containsExactly(id1);
+    assertThat(extractTodoIds(page3Result)).isEmpty();
+  }
+
+  @Test
+  @DisplayName(
+      "BE-14-1: page 음수·size 0 이하·잘못된 status/sort/filter/date 쿼리는 400 INVALID_REQUEST로 거부한다")
+  void rejectsInvalidListQueryParametersWithBadRequest() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+    createTodo(accountA, "A 기준 과제", "전공", "HIGH", "2026-12-20", 30);
+    createTodo(accountB, "B 기준 과제", "전공", "LOW", "2026-12-20", 20);
+
+    Map<String, Object> beforeRowA = findSingleTodoRow(accountA.userId());
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+
+    List<Map<String, String>> invalidParamSets =
+        List.of(
+            Map.of("page", "-1"),
+            Map.of("size", "0"),
+            Map.of("size", "-5"),
+            Map.of("status", "PAST"),
+            Map.of("sort", "TITLE"),
+            Map.of("filter", "ALL"),
+            Map.of("date", "2026-02-30"));
+
+    // when
+    for (Map<String, String> params : invalidParamSets) {
+      MockHttpServletRequestBuilder requestBuilder =
+          get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken());
+      for (Map.Entry<String, String> entry : params.entrySet()) {
+        requestBuilder.param(entry.getKey(), entry.getValue());
+      }
+      mockMvc
+          .perform(requestBuilder)
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.data").doesNotExist())
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    // then
+    assertThat(findSingleTodoRow(accountA.userId())).isEqualTo(beforeRowA);
+    assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
+  }
+
   private Map<String, Object> validCreatePayload() {
     Map<String, Object> body = new HashMap<>();
     body.put("title", "자료구조 2장 학습");
@@ -910,6 +1364,34 @@ class TodoQaIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(body)))
         .andExpect(status().isOk());
+  }
+
+  private long createTodoAndGetId(
+      TestAccount account,
+      String title,
+      String categoryName,
+      String priority,
+      String dueDate,
+      int estimatedMinutes,
+      String reminderAt)
+      throws Exception {
+    createTodoWithReminder(
+        account, title, categoryName, priority, dueDate, estimatedMinutes, reminderAt);
+    Long todoId =
+        jdbcTemplate.queryForObject(
+            "SELECT MAX(todo_id) FROM todos WHERE users_id = ?", Long.class, account.userId());
+    assertThat(todoId).isNotNull();
+    return todoId;
+  }
+
+  private List<Long> extractTodoIds(MvcResult result) throws Exception {
+    JsonNode todosNode =
+        objectMapper.readTree(result.getResponse().getContentAsString()).path("data").path("todo");
+    List<Long> ids = new ArrayList<>();
+    for (JsonNode item : todosNode) {
+      ids.add(item.path("todoId").asLong());
+    }
+    return ids;
   }
 
   private void updateTodoCompletion(TestAccount account, long todoId, boolean isCompleted)
