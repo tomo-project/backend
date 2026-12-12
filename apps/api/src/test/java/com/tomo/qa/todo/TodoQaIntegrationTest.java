@@ -1763,6 +1763,140 @@ class TodoQaIntegrationTest {
     assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-15-2: 타 사용자 To-do 수정 시 403 TODO_UPDATE_FORBIDDEN을 반환하고 소유자·제목·연결 집중 기록을 변경하지 않는다")
+  void rejectsOtherUsersTodoUpdateWithForbiddenAndPreservesOwnerTitleAndLinkedFocusHistory()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "A전공");
+    createCategory(accountB, "B전공");
+
+    String futureReminder =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(5, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+    createTodo(accountA, "A 본인 과제", "A전공", "LOW", "2026-12-14", 20);
+    long todoIdB =
+        createTodoAndGetId(accountB, "B 원본 과제", "B전공", "HIGH", "2026-12-20", 60, futureReminder);
+    String sessionIdB =
+        seedCompletedFocusSessionWithReflection(
+            accountB.userId(), todoIdB, LocalDateTime.of(2026, 12, 2, 3, 0, 0), 30, "B 집중 회고");
+
+    Map<String, Object> beforeRowA = findSingleTodoRow(accountA.userId());
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+    List<Map<String, Object>> beforeIntervalsB =
+        jdbcTemplate.queryForList(
+            "SELECT i.interval_id, i.kind, i.started_at, i.ended_at "
+                + "FROM focus_intervals i JOIN focus_rounds r ON i.round_id = r.round_id "
+                + "WHERE r.session_id = ? ORDER BY i.interval_id ASC",
+            sessionIdB);
+    List<Map<String, Object>> beforeReflectionsB =
+        jdbcTemplate.queryForList(
+            "SELECT focus_reflections_id, session_id, note, focus_score, created_at, updated_at "
+                + "FROM focus_reflections WHERE session_id = ?",
+            sessionIdB);
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", todoIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"title\":\"변조\"}"))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("TODO_UPDATE_FORBIDDEN"));
+
+    // then
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+    assertThat(findSingleTodoRow(accountA.userId())).isEqualTo(beforeRowA);
+
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", todoIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.title").value("B 원본 과제"))
+        .andExpect(jsonPath("$.data.name").value("B전공"))
+        .andExpect(jsonPath("$.data.estimatedMinutes").value(60));
+
+    mockMvc
+        .perform(
+            get("/api/v1/focus-sessions/sessionList/{sessionId}", sessionIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.totalFocusMinutes").value(30))
+        .andExpect(jsonPath("$.data.todoTitle").value("B 원본 과제"));
+
+    List<Map<String, Object>> afterIntervalsB =
+        jdbcTemplate.queryForList(
+            "SELECT i.interval_id, i.kind, i.started_at, i.ended_at "
+                + "FROM focus_intervals i JOIN focus_rounds r ON i.round_id = r.round_id "
+                + "WHERE r.session_id = ? ORDER BY i.interval_id ASC",
+            sessionIdB);
+    List<Map<String, Object>> afterReflectionsB =
+        jdbcTemplate.queryForList(
+            "SELECT focus_reflections_id, session_id, note, focus_score, created_at, updated_at "
+                + "FROM focus_reflections WHERE session_id = ?",
+            sessionIdB);
+    assertThat(afterIntervalsB).isEqualTo(beforeIntervalsB);
+    assertThat(afterReflectionsB).isEqualTo(beforeReflectionsB);
+  }
+
+  @Test
+  @DisplayName("BE-15-2: 존재하지 않거나 소프트 삭제된 To-do 수정 시 404 TODO_NOT_FOUND를 반환하고 타 사용자 데이터를 보존한다")
+  void rejectsUpdateOnNonExistentOrDeletedTodoWithNotFound() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    long deletedTodoIdA =
+        createTodoAndGetId(accountA, "삭제된 과제", "전공", "MEDIUM", "2026-12-18", 30, null);
+    createTodo(accountB, "B 대조군 과제", "전공", "HIGH", "2026-12-19", 45);
+
+    mockMvc
+        .perform(
+            delete(PATH + "/{todoId}", deletedTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+
+    Map<String, Object> beforeDeletedRowA = findTodoRowById(deletedTodoIdA);
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", 999_999_999L)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"title\":\"변조\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"));
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", deletedTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"title\":\"변조\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"));
+
+    // then
+    assertThat(findTodoRowById(deletedTodoIdA)).isEqualTo(beforeDeletedRowA);
+    assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
+  }
+
   private Map<String, Object> validCreatePayload() {
     Map<String, Object> body = new HashMap<>();
     body.put("title", "자료구조 2장 학습");
