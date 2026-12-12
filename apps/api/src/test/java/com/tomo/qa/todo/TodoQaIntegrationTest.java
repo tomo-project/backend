@@ -1,6 +1,7 @@
 package com.tomo.qa.todo;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -750,6 +751,116 @@ class TodoQaIntegrationTest {
 
     assertThat(findTodoRowById(noReminderTodoId)).isEqualTo(beforeNoReminderRow);
     assertThat(findTodoRowById(withReminderTodoId)).isEqualTo(beforeWithReminderRow);
+    assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName("BE-13-2: 타 사용자 To-do 상세 조회 시 403 TODO_VIEW_FORBIDDEN을 반환하고 내용을 노출하지 않으며 원본을 보존한다")
+  void rejectsOtherUsersTodoDetailWithForbiddenAndDoesNotLeakContent() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "A전공");
+    createCategory(accountB, "B비밀카테고리");
+
+    Instant reminderInstant =
+        clock.instant().plus(5, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
+    OffsetDateTime kstReminderAt = OffsetDateTime.ofInstant(reminderInstant, KST_ZONE);
+
+    createTodo(accountA, "A 본인 과제", "A전공", "LOW", "2026-12-14", 20);
+    createTodoWithReminder(
+        accountB, "B 비공개 기밀 과제", "B비밀카테고리", "HIGH", "2026-12-25", 75, kstReminderAt.toString());
+
+    Map<String, Object> beforeRowA = findSingleTodoRow(accountA.userId());
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+    long todoIdB = ((Number) beforeRowB.get("todo_id")).longValue();
+
+    // when
+    MvcResult forbiddenResult =
+        mockMvc
+            .perform(
+                get(PATH + "/{todoId}", todoIdB)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.success").value(false))
+            .andExpect(jsonPath("$.data").doesNotExist())
+            .andExpect(jsonPath("$.error.code").value("TODO_VIEW_FORBIDDEN"))
+            .andReturn();
+
+    // then
+    String responseBody = forbiddenResult.getResponse().getContentAsString();
+    assertThat(responseBody)
+        .doesNotContain("B 비공개 기밀 과제")
+        .doesNotContain("B비밀카테고리")
+        .doesNotContain("2026-12-25");
+
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", todoIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.title").value("B 비공개 기밀 과제"))
+        .andExpect(jsonPath("$.data.name").value("B비밀카테고리"));
+
+    assertThat(findSingleTodoRow(accountA.userId())).isEqualTo(beforeRowA);
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-13-2: 상세 조회 시 잘못된 todoId 형식은 400 INVALID_TODO_ID, 미존재·삭제 ID는 404 TODO_NOT_FOUND로 거부한다")
+  void rejectsInvalidTodoIdAndNonExistentOrDeletedTodoOnDetail() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    createTodo(accountA, "삭제 예정 과제", "전공", "MEDIUM", "2026-12-16", 35);
+    createTodo(accountB, "B 대조군 과제", "전공", "HIGH", "2026-12-17", 55);
+
+    long deletedTodoIdA =
+        ((Number) findSingleTodoRow(accountA.userId()).get("todo_id")).longValue();
+    mockMvc
+        .perform(
+            delete(PATH + "/{todoId}", deletedTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+    List<String> invalidIds = List.of("abc", "0", "-1");
+
+    // when
+    for (String invalidId : invalidIds) {
+      mockMvc
+          .perform(
+              get(PATH + "/{todoId}", invalidId)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.data").doesNotExist())
+          .andExpect(jsonPath("$.error.code").value("INVALID_TODO_ID"));
+    }
+
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", 999_999_999L)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"));
+
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", deletedTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"));
+
+    // then
     assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
   }
 
