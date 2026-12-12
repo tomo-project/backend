@@ -2359,6 +2359,224 @@ class TodoQaIntegrationTest {
     assertThat(findTodoRowById(deletedTodoIdB)).isEqualTo(beforeDeletedRowB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-17-1: 본인 미완료 To-do를 완료(true) 전환 시 200을 반환하고 completed_at·updated_at·상세·목록·캘린더를 동기화하며 동일 상태 재요청 시 409 TODO_STATE_CONFLICT를 반환하고 집중 구간은 유지한다")
+  void completesOwnTodoAndRejectsDuplicateTrue() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    LocalDate todayKst = LocalDate.now(clock.withZone(KST_ZONE));
+    LocalDate yesterdayKst = todayKst.minusDays(1);
+    LocalDateTime startedAtUtc =
+        yesterdayKst
+            .atTime(9, 0)
+            .atZone(KST_ZONE)
+            .withZoneSameInstant(ZoneOffset.UTC)
+            .toLocalDateTime();
+    String futureReminderAt =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+
+    long todoIdA =
+        createTodoAndGetId(
+            accountA, "완료 전환 대상 To-do", "전공", "HIGH", todayKst.toString(), 60, futureReminderAt);
+    long todoIdB =
+        createTodoAndGetId(
+            accountB, "B 대조군 To-do", "전공", "LOW", todayKst.toString(), 30, futureReminderAt);
+    String sessionIdA =
+        seedCompletedFocusSessionWithReflection(
+            accountA.userId(), todoIdA, startedAtUtc, 30, "완료 전환 전 집중 회고");
+
+    Map<String, Object> beforeRowA = findTodoRowById(todoIdA);
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+    LocalDateTime beforeUpdatedAtA = toLocalDateTime(beforeRowA.get("updated_at"));
+    assertThat(beforeRowA.get("completed_at")).isNull();
+    assertThat(beforeRowA.get("reminder_activated_at")).isNotNull();
+    List<Map<String, Object>> beforeIntervalsA =
+        jdbcTemplate.queryForList(
+            "SELECT i.kind, i.started_at, i.ended_at FROM focus_intervals i "
+                + "JOIN focus_rounds r ON i.round_id = r.round_id WHERE r.session_id = ?",
+            sessionIdA);
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", true))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    Map<String, Object> completedRowA = findTodoRowById(todoIdA);
+    assertThat(completedRowA.get("completed_at")).isNotNull();
+    assertThat(toLocalDateTime(completedRowA.get("updated_at"))).isAfter(beforeUpdatedAtA);
+    assertThat(completedRowA.get("reminder_activated_at")).isNull();
+
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.completed").value(true));
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todo.length()").value(1))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(todoIdA))
+        .andExpect(jsonPath("$.data.todo[0].completed").value(true));
+
+    mockMvc
+        .perform(
+            get("/api/v1/calendar")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .param("startDate", todayKst.toString())
+                .param("endDate", todayKst.toString()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todo.length()").value(1))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(todoIdA))
+        .andExpect(jsonPath("$.data.todo[0].isCompleted").value(true));
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", true))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("TODO_STATE_CONFLICT"));
+
+    assertThat(findTodoRowById(todoIdA)).isEqualTo(completedRowA);
+    List<Map<String, Object>> afterIntervalsA =
+        jdbcTemplate.queryForList(
+            "SELECT i.kind, i.started_at, i.ended_at FROM focus_intervals i "
+                + "JOIN focus_rounds r ON i.round_id = r.round_id WHERE r.session_id = ?",
+            sessionIdA);
+    assertThat(afterIntervalsA).isEqualTo(beforeIntervalsA);
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-17-1: 별도 fixture에서 완료된 To-do를 미완료(false) 전환 시 completed_at을 null로 초기화하고 updated_at을 갱신하며 상세·목록·캘린더 일치 및 동일 상태 재요청 409와 집중 구간 보존을 검증한다")
+  void revertsCompletedTodoAndRejectsDuplicateFalse() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    LocalDate todayKst = LocalDate.now(clock.withZone(KST_ZONE));
+    LocalDate yesterdayKst = todayKst.minusDays(1);
+    LocalDateTime startedAtUtc =
+        yesterdayKst
+            .atTime(9, 0)
+            .atZone(KST_ZONE)
+            .withZoneSameInstant(ZoneOffset.UTC)
+            .toLocalDateTime();
+    String futureReminderAt =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+
+    long todoIdA =
+        createTodoAndGetId(
+            accountA, "미완료 복원 대상 To-do", "전공", "HIGH", todayKst.toString(), 60, futureReminderAt);
+    long todoIdB =
+        createTodoAndGetId(
+            accountB, "B 대조군 To-do", "전공", "LOW", todayKst.toString(), 30, futureReminderAt);
+    String sessionIdA =
+        seedCompletedFocusSessionWithReflection(
+            accountA.userId(), todoIdA, startedAtUtc, 25, "미완료 전환 전 집중 회고");
+    updateTodoCompletion(accountA, todoIdA, true);
+
+    Map<String, Object> beforeCompletedRowA = findTodoRowById(todoIdA);
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+    LocalDateTime beforeUpdatedAtA = toLocalDateTime(beforeCompletedRowA.get("updated_at"));
+    assertThat(beforeCompletedRowA.get("completed_at")).isNotNull();
+    List<Map<String, Object>> beforeIntervalsA =
+        jdbcTemplate.queryForList(
+            "SELECT i.kind, i.started_at, i.ended_at FROM focus_intervals i "
+                + "JOIN focus_rounds r ON i.round_id = r.round_id WHERE r.session_id = ?",
+            sessionIdA);
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", false))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    Map<String, Object> revertedRowA = findTodoRowById(todoIdA);
+    assertThat(revertedRowA.get("completed_at")).isNull();
+    assertThat(toLocalDateTime(revertedRowA.get("updated_at"))).isAfter(beforeUpdatedAtA);
+    assertThat(revertedRowA.get("reminder_activated_at")).isNotNull();
+
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.completed").value(false));
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todo.length()").value(1))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(todoIdA))
+        .andExpect(jsonPath("$.data.todo[0].completed").value(false));
+
+    mockMvc
+        .perform(
+            get("/api/v1/calendar")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .param("startDate", todayKst.toString())
+                .param("endDate", todayKst.toString()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todo.length()").value(1))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(todoIdA))
+        .andExpect(jsonPath("$.data.todo[0].isCompleted").value(false));
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", false))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("TODO_STATE_CONFLICT"));
+
+    assertThat(findTodoRowById(todoIdA)).isEqualTo(revertedRowA);
+    List<Map<String, Object>> afterIntervalsA =
+        jdbcTemplate.queryForList(
+            "SELECT i.kind, i.started_at, i.ended_at FROM focus_intervals i "
+                + "JOIN focus_rounds r ON i.round_id = r.round_id WHERE r.session_id = ?",
+            sessionIdA);
+    assertThat(afterIntervalsA).isEqualTo(beforeIntervalsA);
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
   private Map<String, Object> validCreatePayload() {
     Map<String, Object> body = new HashMap<>();
     body.put("title", "자료구조 2장 학습");
