@@ -3247,6 +3247,286 @@ class TodoQaIntegrationTest {
     assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-35: 부분 수정 시 생략 필드는 유지하고 reminderAt 변경·null 해제를 반영하며 타 필드 null 및 빈 PATCH는 400 INVALID_REQUEST로 거부한다")
+  void updatesAndClearsReminderOnPartialPatchAndRejectsOtherNullsOrEmptyPatch() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    Instant firstFuture = clock.instant().plus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
+    Instant secondFuture =
+        clock.instant().plus(4, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
+    String firstReminderAt = OffsetDateTime.ofInstant(firstFuture, KST_ZONE).toString();
+    String secondReminderAt = OffsetDateTime.ofInstant(secondFuture, KST_ZONE).toString();
+    LocalDateTime expectedSecondUtc = LocalDateTime.ofInstant(secondFuture, ZoneOffset.UTC);
+
+    long todoIdA =
+        createTodoAndGetId(accountA, "예약 수정 원본", "전공", "HIGH", "2026-12-10", 60, firstReminderAt);
+    long todoIdB =
+        createTodoAndGetId(accountB, "B 대조군 원본", "전공", "LOW", "2026-12-10", 30, firstReminderAt);
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("reminderAt", secondReminderAt))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    Map<String, Object> rescheduledRowA = findTodoRowById(todoIdA);
+    assertThat(rescheduledRowA.get("title")).isEqualTo("예약 수정 원본");
+    assertThat(rescheduledRowA.get("name")).isEqualTo("전공");
+    assertThat(rescheduledRowA.get("priority")).isEqualTo("HIGH");
+    assertThat(toLocalDate(rescheduledRowA.get("due_date"))).isEqualTo(LocalDate.of(2026, 12, 10));
+    assertThat(((Number) rescheduledRowA.get("estimated_minutes")).intValue()).isEqualTo(60);
+    assertThat(toLocalDateTime(rescheduledRowA.get("reminder_at"))).isEqualTo(expectedSecondUtc);
+    assertThat(rescheduledRowA.get("reminder_activated_at")).isNotNull();
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reminderAt\":null}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    Map<String, Object> clearedRowA = findTodoRowById(todoIdA);
+    assertThat(clearedRowA.get("reminder_at")).isNull();
+    assertThat(clearedRowA.get("reminder_activated_at")).isNull();
+    assertThat(clearedRowA.get("title")).isEqualTo("예약 수정 원본");
+
+    List<String> invalidBodies =
+        List.of(
+            "{}",
+            "{\"title\":null}",
+            "{\"name\":null}",
+            "{\"priority\":null}",
+            "{\"dueDate\":null}",
+            "{\"estimatedMinutes\":null}");
+    for (String invalidBody : invalidBodies) {
+      mockMvc
+          .perform(
+              patch(PATH + "/{todoId}", todoIdA)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(invalidBody))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.data").doesNotExist())
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    // then
+    assertThat(findTodoRowById(todoIdA)).isEqualTo(clearedRowA);
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-35: 종료 세션 연결 완료 To-do의 제목 수정·완료 재요청 409·완료 해제·Soft Delete 후 과거 집중 기록·보존 제목 유지와 신규 연결 404를 검증한다")
+  void preservesPastFocusHistoryAcrossCompletedTodoTitleUpdateCompletionToggleAndSoftDelete()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    LocalDate todayKst = LocalDate.now(clock.withZone(KST_ZONE));
+    LocalDate yesterdayKst = todayKst.minusDays(1);
+    LocalDateTime startedAtUtc =
+        yesterdayKst
+            .atTime(9, 0)
+            .atZone(KST_ZONE)
+            .withZoneSameInstant(ZoneOffset.UTC)
+            .toLocalDateTime();
+    String futureReminderAt =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+
+    long todoIdA =
+        createTodoAndGetId(
+            accountA, "최초 완료 과제 제목", "전공", "HIGH", todayKst.toString(), 60, futureReminderAt);
+    long todoIdB =
+        createTodoAndGetId(
+            accountB, "B 대조군 과제", "전공", "LOW", todayKst.toString(), 30, futureReminderAt);
+    String sessionIdA =
+        seedCompletedFocusSessionWithReflection(
+            accountA.userId(), todoIdA, startedAtUtc, 30, "EDGE-35 집중 회고");
+    updateTodoCompletion(accountA, todoIdA, true);
+
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+    List<Map<String, Object>> beforeIntervalsA =
+        jdbcTemplate.queryForList(
+            "SELECT i.kind, i.started_at, i.ended_at FROM focus_intervals i "
+                + "JOIN focus_rounds r ON i.round_id = r.round_id WHERE r.session_id = ?",
+            sessionIdA);
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", true))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("TODO_STATE_CONFLICT"));
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("title", "수정 후 보존 제목"))))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(
+            get("/api/v1/focus-sessions/sessionList/{sessionId}", sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todoTitle").value("수정 후 보존 제목"))
+        .andExpect(jsonPath("$.data.totalFocusMinutes").value(30));
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", false))))
+        .andExpect(status().isOk());
+    Map<String, Object> uncompletedRowA = findTodoRowById(todoIdA);
+    assertThat(uncompletedRowA.get("completed_at")).isNull();
+    assertThat(uncompletedRowA.get("reminder_activated_at")).isNotNull();
+
+    mockMvc
+        .perform(
+            delete(PATH + "/{todoId}", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+
+    // then
+    Map<String, Object> deletedRowA = findTodoRowById(todoIdA);
+    assertThat(deletedRowA.get("deleted_at")).isNotNull();
+    assertThat(deletedRowA.get("title")).isEqualTo("수정 후 보존 제목");
+
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"));
+
+    Map<String, Object> newSessionWithDeletedTodo = new HashMap<>();
+    newSessionWithDeletedTodo.put("focusMinutes", 25);
+    newSessionWithDeletedTodo.put("breakMinutes", 5);
+    newSessionWithDeletedTodo.put("repeatCount", 1);
+    newSessionWithDeletedTodo.put("todoId", todoIdA);
+    mockMvc
+        .perform(
+            post("/api/v1/focus-sessions")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(newSessionWithDeletedTodo)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"));
+
+    mockMvc
+        .perform(
+            get("/api/v1/focus-sessions/sessionList")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .param("period", "DAY")
+                .param("date", yesterdayKst.toString()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.length()").value(1))
+        .andExpect(jsonPath("$.data.session[0].sessionId").value(sessionIdA))
+        .andExpect(jsonPath("$.data.session[0].todoTitle").value("수정 후 보존 제목"))
+        .andExpect(jsonPath("$.data.session[0].reflection").value("EDGE-35 집중 회고"));
+
+    List<Map<String, Object>> afterIntervalsA =
+        jdbcTemplate.queryForList(
+            "SELECT i.kind, i.started_at, i.ended_at FROM focus_intervals i "
+                + "JOIN focus_rounds r ON i.round_id = r.round_id WHERE r.session_id = ?",
+            sessionIdA);
+    assertThat(afterIntervalsA).isEqualTo(beforeIntervalsA);
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-35: 카테고리 rename·delete 시 본인의 미삭제 To-do name만 변경·빈 문자열 초기화되고 삭제된 To-do와 타 사용자 To-do는 유지된다")
+  void propagatesCategoryRenameAndDeleteOnlyToOwnNonDeletedTodos() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+    Long categoryIdA =
+        jdbcTemplate.queryForObject(
+            "SELECT category_id FROM category WHERE users_id = ? AND name = ?",
+            Long.class,
+            accountA.userId(),
+            "전공");
+    assertThat(categoryIdA).isNotNull();
+
+    long activeTodoIdA =
+        createTodoAndGetId(accountA, "A 활성 To-do", "전공", "HIGH", "2026-12-10", 60, null);
+    long deletedTodoIdA =
+        createTodoAndGetId(accountA, "A 삭제 To-do", "전공", "MEDIUM", "2026-12-10", 30, null);
+    mockMvc
+        .perform(
+            delete(PATH + "/{todoId}", deletedTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+    long activeTodoIdB =
+        createTodoAndGetId(accountB, "B 동일 카테고리 To-do", "전공", "LOW", "2026-12-10", 40, null);
+
+    Map<String, Object> beforeDeletedRowA = findTodoRowById(deletedTodoIdA);
+    Map<String, Object> beforeRowB = findTodoRowById(activeTodoIdB);
+
+    // when
+    mockMvc
+        .perform(
+            patch(CATEGORY_PATH + "/{categoryId}", categoryIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("name", "심화전공"))))
+        .andExpect(status().isOk());
+
+    assertThat(findTodoRowById(activeTodoIdA).get("name")).isEqualTo("심화전공");
+    assertThat(findTodoRowById(deletedTodoIdA)).isEqualTo(beforeDeletedRowA);
+    assertThat(findTodoRowById(activeTodoIdB)).isEqualTo(beforeRowB);
+
+    mockMvc
+        .perform(
+            delete(CATEGORY_PATH + "/{categoryId}", categoryIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+
+    // then
+    assertThat(findTodoRowById(activeTodoIdA).get("name")).isEqualTo("");
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", activeTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.name").value(""));
+
+    assertThat(findTodoRowById(deletedTodoIdA)).isEqualTo(beforeDeletedRowA);
+    assertThat(findTodoRowById(activeTodoIdB)).isEqualTo(beforeRowB);
+  }
+
   private MvcResult performConcurrentCompletion(
       TestAccount account,
       long todoId,
