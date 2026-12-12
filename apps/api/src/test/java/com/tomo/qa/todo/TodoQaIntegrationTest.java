@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -68,6 +69,20 @@ class TodoQaIntegrationTest {
   @AfterEach
   void cleanup() {
     for (String userId : createdUserIds) {
+      jdbcTemplate.update(
+          "DELETE FROM focus_reflections WHERE session_id IN "
+              + "(SELECT session_id FROM focus_sessions WHERE users_id = ?)",
+          userId);
+      jdbcTemplate.update(
+          "DELETE FROM focus_intervals WHERE round_id IN "
+              + "(SELECT r.round_id FROM focus_rounds r "
+              + "JOIN focus_sessions s ON r.session_id = s.session_id WHERE s.users_id = ?)",
+          userId);
+      jdbcTemplate.update(
+          "DELETE FROM focus_rounds WHERE session_id IN "
+              + "(SELECT session_id FROM focus_sessions WHERE users_id = ?)",
+          userId);
+      jdbcTemplate.update("DELETE FROM focus_sessions WHERE users_id = ?", userId);
       jdbcTemplate.update("DELETE FROM todos WHERE users_id = ?", userId);
       jdbcTemplate.update("DELETE FROM category WHERE users_id = ?", userId);
       jdbcTemplate.update("DELETE FROM login_sessions WHERE users_id = ?", userId);
@@ -1514,6 +1529,240 @@ class TodoQaIntegrationTest {
     assertThat(afterRowsB).isEqualTo(beforeRowsB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-15-1: 미완료·완료 To-do 부분 수정 및 reminderAt null 해제 시 data 없이 200을 반환하고 상세·목록·연결된 과거 집중 기록과 정합성을 유지한다")
+  void
+      updatesIncompleteAndCompletedTodosPartiallyClearsReminderAndPreservesLinkedFocusSessionHistory()
+          throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountA, "심화");
+    createCategory(accountB, "전공");
+
+    Instant initialReminderInstant =
+        clock.instant().plus(5, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
+    String initialReminderKst =
+        OffsetDateTime.ofInstant(initialReminderInstant, KST_ZONE).toString();
+
+    long incompleteTodoId =
+        createTodoAndGetId(
+            accountA, "자료구조 2장 학습", "전공", "HIGH", "2026-12-10", 60, initialReminderKst);
+    long completedTodoId =
+        createTodoAndGetId(
+            accountA, "완료된 과제 원본", "전공", "MEDIUM", "2026-12-11", 40, initialReminderKst);
+    updateTodoCompletion(accountA, completedTodoId, true);
+    createTodo(accountB, "B 대조군 과제", "전공", "LOW", "2026-12-12", 20);
+
+    LocalDateTime sessionStartUtc = LocalDateTime.of(2026, 12, 1, 2, 0, 0);
+    String sessionId =
+        seedCompletedFocusSessionWithReflection(
+            accountA.userId(), incompleteTodoId, sessionStartUtc, 25, "기존 회고 메모");
+
+    Map<String, Object> beforeCompletedRow = findTodoRowById(completedTodoId);
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+    List<Map<String, Object>> beforeIntervals =
+        jdbcTemplate.queryForList(
+            "SELECT i.interval_id, i.kind, i.started_at, i.ended_at "
+                + "FROM focus_intervals i JOIN focus_rounds r ON i.round_id = r.round_id "
+                + "WHERE r.session_id = ? ORDER BY i.interval_id ASC",
+            sessionId);
+    List<Map<String, Object>> beforeReflections =
+        jdbcTemplate.queryForList(
+            "SELECT focus_reflections_id, session_id, note, focus_score, created_at, updated_at "
+                + "FROM focus_reflections WHERE session_id = ?",
+            sessionId);
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", incompleteTodoId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"title\":\"수정된 자료구조 학습\",\"priority\":\"LOW\",\"estimatedMinutes\":90}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    MvcResult afterFirstPatchDetail =
+        mockMvc
+            .perform(
+                get(PATH + "/{todoId}", incompleteTodoId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.title").value("수정된 자료구조 학습"))
+            .andExpect(jsonPath("$.data.name").value("전공"))
+            .andExpect(jsonPath("$.data.priority").value("LOW"))
+            .andExpect(jsonPath("$.data.estimatedMinutes").value(90))
+            .andExpect(jsonPath("$.data.dueDate").value("2026-12-10"))
+            .andExpect(jsonPath("$.data.completed").value(false))
+            .andReturn();
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", incompleteTodoId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"심화\",\"dueDate\":\"2026-12-28\",\"reminderAt\":null}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}", completedTodoId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"title\":\"완료 과제 제목 수정\",\"estimatedMinutes\":15}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    // then
+    JsonNode firstDetailData =
+        objectMapper
+            .readTree(afterFirstPatchDetail.getResponse().getContentAsString())
+            .path("data");
+    assertThat(OffsetDateTime.parse(firstDetailData.path("reminderAt").asText()).toInstant())
+        .isEqualTo(initialReminderInstant);
+
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", incompleteTodoId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.title").value("수정된 자료구조 학습"))
+        .andExpect(jsonPath("$.data.name").value("심화"))
+        .andExpect(jsonPath("$.data.priority").value("LOW"))
+        .andExpect(jsonPath("$.data.estimatedMinutes").value(90))
+        .andExpect(jsonPath("$.data.dueDate").value("2026-12-28"))
+        .andExpect(jsonPath("$.data.reminderAt").value((Object) null))
+        .andExpect(jsonPath("$.data.completed").value(false));
+
+    mockMvc
+        .perform(
+            get(PATH)
+                .param("date", "2026-12-28")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.totalElements").value(1))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(incompleteTodoId))
+        .andExpect(jsonPath("$.data.todo[0].title").value("수정된 자료구조 학습"))
+        .andExpect(jsonPath("$.data.todo[0].name").value("심화"))
+        .andExpect(jsonPath("$.data.todo[0].priority").value("LOW"))
+        .andExpect(jsonPath("$.data.todo[0].reminderAt").value((Object) null));
+
+    Map<String, Object> afterIncompleteRow = findTodoRowById(incompleteTodoId);
+    assertThat(afterIncompleteRow.get("reminder_at")).isNull();
+    assertThat(afterIncompleteRow.get("reminder_activated_at")).isNull();
+
+    Map<String, Object> afterCompletedRow = findTodoRowById(completedTodoId);
+    assertThat(afterCompletedRow.get("title")).isEqualTo("완료 과제 제목 수정");
+    assertThat(((Number) afterCompletedRow.get("estimated_minutes")).intValue()).isEqualTo(15);
+    assertThat(afterCompletedRow.get("name")).isEqualTo("전공");
+    assertThat(afterCompletedRow.get("priority")).isEqualTo("MEDIUM");
+    assertThat(afterCompletedRow.get("completed_at"))
+        .isEqualTo(beforeCompletedRow.get("completed_at"));
+
+    mockMvc
+        .perform(
+            get("/api/v1/focus-sessions/sessionList/{sessionId}", sessionId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.totalFocusMinutes").value(25))
+        .andExpect(jsonPath("$.data.todoTitle").value("수정된 자료구조 학습"));
+
+    mockMvc
+        .perform(
+            get("/api/v1/focus-sessions/sessionList")
+                .param("period", "DAY")
+                .param("date", "2026-12-01")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.length()").value(1))
+        .andExpect(jsonPath("$.data.session[0].sessionId").value(sessionId))
+        .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(25))
+        .andExpect(jsonPath("$.data.session[0].reflection").value("기존 회고 메모"))
+        .andExpect(jsonPath("$.data.session[0].todoTitle").value("수정된 자료구조 학습"));
+
+    List<Map<String, Object>> afterIntervals =
+        jdbcTemplate.queryForList(
+            "SELECT i.interval_id, i.kind, i.started_at, i.ended_at "
+                + "FROM focus_intervals i JOIN focus_rounds r ON i.round_id = r.round_id "
+                + "WHERE r.session_id = ? ORDER BY i.interval_id ASC",
+            sessionId);
+    List<Map<String, Object>> afterReflections =
+        jdbcTemplate.queryForList(
+            "SELECT focus_reflections_id, session_id, note, focus_score, created_at, updated_at "
+                + "FROM focus_reflections WHERE session_id = ?",
+            sessionId);
+    assertThat(afterIntervals).isEqualTo(beforeIntervals);
+    assertThat(afterReflections).isEqualTo(beforeReflections);
+    assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-15-1: 빈 PATCH·reminderAt 외 필드의 null·미등록 또는 타인 카테고리·category 키 수정은 400 INVALID_REQUEST로 거부하고 원본을 보존한다")
+  void rejectsNullNonReminderFieldsEmptyPatchAndUnregisteredCategoryOnUpdate() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "B전용");
+
+    String futureReminder =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(4, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+    long todoIdA =
+        createTodoAndGetId(accountA, "원본 제목", "전공", "HIGH", "2026-12-15", 60, futureReminder);
+    createTodo(accountB, "B 대조군 과제", "B전용", "MEDIUM", "2026-12-16", 30);
+
+    Map<String, Object> beforeRowA = findTodoRowById(todoIdA);
+    Map<String, Object> beforeRowB = findSingleTodoRow(accountB.userId());
+
+    List<String> invalidPayloads =
+        List.of(
+            "",
+            "{}",
+            "{\"title\":null}",
+            "{\"name\":null}",
+            "{\"priority\":null}",
+            "{\"dueDate\":null}",
+            "{\"estimatedMinutes\":null}",
+            "{\"category\":\"전공\"}",
+            "{\"name\":\"미등록카테고리\"}",
+            "{\"name\":\"B전용\"}",
+            "{\"title\":\" 공백제목 \"}",
+            "{\"estimatedMinutes\":0}",
+            "{\"estimatedMinutes\":1.5}",
+            "{\"estimatedMinutes\":\"60\"}");
+
+    // when
+    for (String payload : invalidPayloads) {
+      mockMvc
+          .perform(
+              patch(PATH + "/{todoId}", todoIdA)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(payload))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.data").doesNotExist())
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    // then
+    assertThat(findTodoRowById(todoIdA)).isEqualTo(beforeRowA);
+    assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
+  }
+
   private Map<String, Object> validCreatePayload() {
     Map<String, Object> body = new HashMap<>();
     body.put("title", "자료구조 2장 학습");
@@ -1588,6 +1837,57 @@ class TodoQaIntegrationTest {
       ids.add(item.path("todoId").asLong());
     }
     return ids;
+  }
+
+  private String seedCompletedFocusSessionWithReflection(
+      String userId,
+      long todoId,
+      LocalDateTime startedAtUtc,
+      int focusMinutes,
+      String reflectionNote) {
+    String sessionId = "session_" + UUID.randomUUID().toString().replace("-", "");
+    LocalDateTime endedAtUtc = startedAtUtc.plusMinutes(focusMinutes);
+    int focusSeconds = focusMinutes * 60;
+    jdbcTemplate.update(
+        "INSERT INTO focus_sessions "
+            + "(session_id, users_id, last_seen_at, event_version, todo_id, status, "
+            + "repeat_count, focus_seconds, break_seconds, started_at, updated_at) "
+            + "VALUES (?, ?, ?, 1, ?, 'COMPLETED', 1, ?, 300, ?, ?)",
+        sessionId,
+        userId,
+        endedAtUtc,
+        todoId,
+        focusSeconds,
+        startedAtUtc,
+        endedAtUtc);
+    jdbcTemplate.update(
+        "INSERT INTO focus_rounds "
+            + "(session_id, round_no, planned_focus_seconds, planned_break_seconds, started_at, ended_at) "
+            + "VALUES (?, 1, ?, 300, ?, ?)",
+        sessionId,
+        focusSeconds,
+        startedAtUtc,
+        endedAtUtc);
+    Long roundId =
+        jdbcTemplate.queryForObject(
+            "SELECT round_id FROM focus_rounds WHERE session_id = ? AND round_no = 1",
+            Long.class,
+            sessionId);
+    assertThat(roundId).isNotNull();
+    jdbcTemplate.update(
+        "INSERT INTO focus_intervals (round_id, kind, started_at, ended_at) "
+            + "VALUES (?, 'FOCUS', ?, ?)",
+        roundId,
+        startedAtUtc,
+        endedAtUtc);
+    jdbcTemplate.update(
+        "INSERT INTO focus_reflections (session_id, note, focus_score, created_at, updated_at) "
+            + "VALUES (?, ?, 5, ?, ?)",
+        sessionId,
+        reflectionNote,
+        endedAtUtc,
+        endedAtUtc);
+    return sessionId;
   }
 
   private void updateTodoCompletion(TestAccount account, long todoId, boolean isCompleted)
