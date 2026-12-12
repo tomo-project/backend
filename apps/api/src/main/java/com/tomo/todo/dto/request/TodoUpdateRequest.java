@@ -36,12 +36,14 @@ public record TodoUpdateRequest(
     @Schema(
             description = "변경할 제목 (선택, 앞뒤 공백 불가, 1~200자)",
             example = "자료구조 3장 학습",
+            maxLength = 200,
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         @CodePointLength(min = 1, max = 200)
         String title,
     @Schema(
             description = "카테고리 이름 (선택, 앞뒤 공백 불가, 1~100자)",
             example = "전공",
+            maxLength = 100,
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         @CodePointLength(min = 1, max = 100)
         String name,
@@ -58,6 +60,7 @@ public record TodoUpdateRequest(
     @Schema(
             description = "예상 학습시간(분, 선택, 1분 이상)",
             example = "90",
+            minimum = "1",
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         @Positive
         Integer estimatedMinutes,
@@ -158,11 +161,10 @@ public record TodoUpdateRequest(
               context,
               providedFields);
       Integer estimatedMinutes =
-          readField(
+          readStrictIntegerField(
               root,
               "estimatedMinutes",
               UpdateTodoCommand.Field.ESTIMATED_MINUTES,
-              Integer.class,
               context,
               providedFields);
       OffsetDateTime reminderAt =
@@ -208,6 +210,27 @@ public record TodoUpdateRequest(
         return null;
       }
       return context.readTreeAsValue(valueNode, valueType);
+    }
+
+    private Integer readStrictIntegerField(
+        JsonNode root,
+        String propertyName,
+        UpdateTodoCommand.Field field,
+        DeserializationContext context,
+        EnumSet<UpdateTodoCommand.Field> providedFields)
+        throws IOException {
+      if (!root.has(propertyName)) {
+        return null;
+      }
+      providedFields.add(field);
+      JsonNode valueNode = root.get(propertyName);
+      if (valueNode == null || valueNode.isNull()) {
+        return null;
+      }
+      if (!valueNode.isIntegralNumber() || !valueNode.canConvertToInt()) {
+        return context.reportInputMismatch(Integer.class, "%s 필드는 int32 정수여야 합니다.", propertyName);
+      }
+      return valueNode.intValue();
     }
   }
 }
