@@ -30,6 +30,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -2575,6 +2580,302 @@ class TodoQaIntegrationTest {
             sessionIdA);
     assertThat(afterIntervalsA).isEqualTo(beforeIntervalsA);
     assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-17-2: 미완료 To-do에 완료(true) 순차 재전송 시 최초 200·재요청 409 TODO_STATE_CONFLICT를 반환하고 DB·알림·목록·집중 기록 정합성을 유지한다")
+  void rejectsSequentialDuplicateTrueCompletionAndPreservesConsistency() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    String futureReminderAt =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+    long todoIdA =
+        createTodoAndGetId(
+            accountA, "순차 완료 중복 테스트", "전공", "HIGH", "2026-12-10", 60, futureReminderAt);
+    long todoIdB =
+        createTodoAndGetId(
+            accountB, "B 대조군 To-do", "전공", "LOW", "2026-12-10", 30, futureReminderAt);
+
+    Map<String, Object> beforeRowA = findTodoRowById(todoIdA);
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+    LocalDateTime beforeUpdatedAtA = toLocalDateTime(beforeRowA.get("updated_at"));
+
+    // when
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", true))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    Map<String, Object> completedRowA = findTodoRowById(todoIdA);
+
+    mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", true))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("TODO_STATE_CONFLICT"));
+
+    // then
+    Map<String, Object> finalRowA = findTodoRowById(todoIdA);
+    assertThat(finalRowA).isEqualTo(completedRowA);
+    assertThat(finalRowA.get("completed_at")).isNotNull();
+    assertThat(toLocalDateTime(finalRowA.get("updated_at"))).isAfter(beforeUpdatedAtA);
+    assertThat(finalRowA.get("reminder_activated_at")).isNull();
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todo.length()").value(1))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(todoIdA))
+        .andExpect(jsonPath("$.data.todo[0].completed").value(true));
+
+    Integer focusSessionCountA =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_sessions WHERE users_id = ?",
+            Integer.class,
+            accountA.userId());
+    assertThat(focusSessionCountA).isZero();
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-17-2: 미완료 To-do에 완료(true) 동시 요청 시 배리어 경합에서 1회만 200 성공하고 나머지는 409 TODO_STATE_CONFLICT를 반환하며 최종 DB·알림·목록이 일치한다")
+  void allowsSingleSuccessOnConcurrentTrueCompletionRequests() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    String futureReminderAt =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+    long todoIdA =
+        createTodoAndGetId(
+            accountA, "동시 true 경합 대상", "전공", "HIGH", "2026-12-10", 60, futureReminderAt);
+    long todoIdB =
+        createTodoAndGetId(
+            accountB, "B 대조군 To-do", "전공", "LOW", "2026-12-10", 30, futureReminderAt);
+
+    Map<String, Object> beforeRowA = findTodoRowById(todoIdA);
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+    LocalDateTime beforeUpdatedAtA = toLocalDateTime(beforeRowA.get("updated_at"));
+
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    CountDownLatch readyLatch = new CountDownLatch(2);
+    CountDownLatch startLatch = new CountDownLatch(1);
+
+    // when
+    List<MvcResult> results = new ArrayList<>();
+    try {
+      Future<MvcResult> firstFuture =
+          executor.submit(
+              () -> performConcurrentCompletion(accountA, todoIdA, true, readyLatch, startLatch));
+      Future<MvcResult> secondFuture =
+          executor.submit(
+              () -> performConcurrentCompletion(accountA, todoIdA, true, readyLatch, startLatch));
+      assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+      startLatch.countDown();
+      results.add(firstFuture.get(15, TimeUnit.SECONDS));
+      results.add(secondFuture.get(15, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
+    }
+
+    // then
+    List<Integer> statuses = results.stream().map(r -> r.getResponse().getStatus()).toList();
+    assertThat(statuses).containsExactlyInAnyOrder(200, 409);
+    for (MvcResult result : results) {
+      JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+      if (result.getResponse().getStatus() == 200) {
+        assertThat(body.path("success").asBoolean()).isTrue();
+        assertThat(body.has("data")).isFalse();
+      } else {
+        assertThat(body.path("success").asBoolean()).isFalse();
+        assertThat(body.path("error").path("code").asText()).isEqualTo("TODO_STATE_CONFLICT");
+      }
+    }
+
+    Map<String, Object> finalRowA = findTodoRowById(todoIdA);
+    assertThat(finalRowA.get("completed_at")).isNotNull();
+    assertThat(toLocalDateTime(finalRowA.get("updated_at"))).isAfter(beforeUpdatedAtA);
+    assertThat(finalRowA.get("reminder_activated_at")).isNull();
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todo.length()").value(1))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(todoIdA))
+        .andExpect(jsonPath("$.data.todo[0].completed").value(true));
+
+    Integer focusSessionCountA =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_sessions WHERE users_id = ?",
+            Integer.class,
+            accountA.userId());
+    assertThat(focusSessionCountA).isZero();
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-17-2: 미완료 To-do에 true·false 동시 요청 및 완료 해제 경합 시 일관된 최종 DB·알림·목록 상태를 유지하고 완료 해제 시 completed_at=null과 중복 집중 기록 미생성을 보장한다")
+  void handlesConcurrentTrueFalseAndUncompleteConsistently() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+
+    String futureReminderAt =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+    long todoIdRace =
+        createTodoAndGetId(
+            accountA, "true-false 동시 경합 대상", "전공", "HIGH", "2026-12-10", 60, futureReminderAt);
+    long todoIdUncomplete =
+        createTodoAndGetId(
+            accountA, "완료 해제 동시 경합 대상", "전공", "MEDIUM", "2026-12-10", 45, futureReminderAt);
+    long todoIdB =
+        createTodoAndGetId(
+            accountB, "B 대조군 To-do", "전공", "LOW", "2026-12-10", 30, futureReminderAt);
+
+    updateTodoCompletion(accountA, todoIdUncomplete, true);
+    Map<String, Object> beforeRowB = findTodoRowById(todoIdB);
+
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    CountDownLatch raceReady = new CountDownLatch(2);
+    CountDownLatch raceStart = new CountDownLatch(1);
+    CountDownLatch uncompleteReady = new CountDownLatch(2);
+    CountDownLatch uncompleteStart = new CountDownLatch(1);
+
+    // when
+    MvcResult trueResult;
+    MvcResult falseResult;
+    List<MvcResult> uncompleteResults = new ArrayList<>();
+    try {
+      Future<MvcResult> trueFuture =
+          executor.submit(
+              () -> performConcurrentCompletion(accountA, todoIdRace, true, raceReady, raceStart));
+      Future<MvcResult> falseFuture =
+          executor.submit(
+              () -> performConcurrentCompletion(accountA, todoIdRace, false, raceReady, raceStart));
+      assertThat(raceReady.await(5, TimeUnit.SECONDS)).isTrue();
+      raceStart.countDown();
+      trueResult = trueFuture.get(15, TimeUnit.SECONDS);
+      falseResult = falseFuture.get(15, TimeUnit.SECONDS);
+
+      Future<MvcResult> firstUncomplete =
+          executor.submit(
+              () ->
+                  performConcurrentCompletion(
+                      accountA, todoIdUncomplete, false, uncompleteReady, uncompleteStart));
+      Future<MvcResult> secondUncomplete =
+          executor.submit(
+              () ->
+                  performConcurrentCompletion(
+                      accountA, todoIdUncomplete, false, uncompleteReady, uncompleteStart));
+      assertThat(uncompleteReady.await(5, TimeUnit.SECONDS)).isTrue();
+      uncompleteStart.countDown();
+      uncompleteResults.add(firstUncomplete.get(15, TimeUnit.SECONDS));
+      uncompleteResults.add(secondUncomplete.get(15, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
+    }
+
+    // then
+    assertThat(trueResult.getResponse().getStatus()).isEqualTo(200);
+    int falseStatus = falseResult.getResponse().getStatus();
+    assertThat(falseStatus).isIn(200, 409);
+    Map<String, Object> finalRaceRow = findTodoRowById(todoIdRace);
+    if (falseStatus == 200) {
+      assertThat(finalRaceRow.get("completed_at")).isNull();
+      assertThat(finalRaceRow.get("reminder_activated_at")).isNotNull();
+      mockMvc
+          .perform(
+              get(PATH + "/{todoId}", todoIdRace)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.completed").value(false));
+    } else {
+      JsonNode falseBody = objectMapper.readTree(falseResult.getResponse().getContentAsString());
+      assertThat(falseBody.path("error").path("code").asText()).isEqualTo("TODO_STATE_CONFLICT");
+      assertThat(finalRaceRow.get("completed_at")).isNotNull();
+      assertThat(finalRaceRow.get("reminder_activated_at")).isNull();
+      mockMvc
+          .perform(
+              get(PATH + "/{todoId}", todoIdRace)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.completed").value(true));
+    }
+
+    List<Integer> uncompleteStatuses =
+        uncompleteResults.stream().map(r -> r.getResponse().getStatus()).toList();
+    assertThat(uncompleteStatuses).containsExactlyInAnyOrder(200, 409);
+    for (MvcResult result : uncompleteResults) {
+      if (result.getResponse().getStatus() == 409) {
+        JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+        assertThat(body.path("error").path("code").asText()).isEqualTo("TODO_STATE_CONFLICT");
+      }
+    }
+
+    Map<String, Object> finalUncompleteRow = findTodoRowById(todoIdUncomplete);
+    assertThat(finalUncompleteRow.get("completed_at")).isNull();
+    assertThat(finalUncompleteRow.get("reminder_activated_at")).isNotNull();
+    mockMvc
+        .perform(
+            get(PATH + "/{todoId}", todoIdUncomplete)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.completed").value(false));
+
+    Integer focusSessionCountA =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_sessions WHERE users_id = ?",
+            Integer.class,
+            accountA.userId());
+    assertThat(focusSessionCountA).isZero();
+    assertThat(findTodoRowById(todoIdB)).isEqualTo(beforeRowB);
+  }
+
+  private MvcResult performConcurrentCompletion(
+      TestAccount account,
+      long todoId,
+      boolean isCompleted,
+      CountDownLatch readyLatch,
+      CountDownLatch startLatch)
+      throws Exception {
+    readyLatch.countDown();
+    if (!startLatch.await(5, TimeUnit.SECONDS)) {
+      throw new IllegalStateException("동시 요청 배리어 시작 신호를 받지 못했습니다.");
+    }
+    return mockMvc
+        .perform(
+            patch(PATH + "/{todoId}/completion", todoId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + account.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", isCompleted))))
+        .andReturn();
   }
 
   private Map<String, Object> validCreatePayload() {
