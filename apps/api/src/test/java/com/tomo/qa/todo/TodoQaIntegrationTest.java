@@ -315,6 +315,278 @@ class TodoQaIntegrationTest {
     assertThat(countB).isZero();
   }
 
+  @Test
+  @DisplayName("BE-12-2: 필수 필드를 하나씩 누락하거나 null로 요청하면 400 INVALID_REQUEST로 거부하고 저장하지 않는다")
+  void rejectsMissingOrNullRequiredFieldsOnCreate() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+    createTodo(accountB, "B 기준 과제", "전공", "HIGH", "2026-12-10", 60);
+
+    List<String> requiredFields =
+        List.of("title", "name", "priority", "dueDate", "estimatedMinutes");
+
+    // when
+    for (String field : requiredFields) {
+      Map<String, Object> omittedBody = validCreatePayload();
+      omittedBody.remove(field);
+      mockMvc
+          .perform(
+              post(PATH)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(omittedBody)))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+      Map<String, Object> nullBody = validCreatePayload();
+      nullBody.put(field, null);
+      mockMvc
+          .perform(
+              post(PATH)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(nullBody)))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    // then
+    Integer countA =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM todos WHERE users_id = ?", Integer.class, accountA.userId());
+    Integer countB =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM todos WHERE users_id = ?", Integer.class, accountB.userId());
+    assertThat(countA).isZero();
+    assertThat(countB).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-12-2: title 1~200·name 1~100 코드포인트 경계와 본인 등록 카테고리를 허용하고 공백·길이초과·미등록 카테고리는 400으로 거부한다")
+  void validatesTitleAndCategoryNameCodePointsAndRegistration() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String hundredEmojiCategory = "👑".repeat(100);
+    String twoHundredEmojiTitle = "🔥".repeat(200);
+    createCategory(accountA, "전공");
+    createCategory(accountA, hundredEmojiCategory);
+    createCategory(accountB, "B전용");
+    createTodo(accountB, "B 기준 과제", "B전용", "MEDIUM", "2026-12-10", 30);
+
+    List<String> invalidTitles =
+        List.of(
+            "",
+            "   ",
+            "\u00A0",
+            " 제목",
+            "제목 ",
+            " 제목 ",
+            "\t제목",
+            "제목\n",
+            "가".repeat(201),
+            "🔥".repeat(201));
+    List<String> invalidCategoryNames =
+        List.of(
+            "", "   ", "\u00A0", " 전공", "전공 ", "가".repeat(101), "👑".repeat(101), "미등록카테고리", "B전용");
+
+    // when
+    for (String invalidTitle : invalidTitles) {
+      Map<String, Object> body = validCreatePayload();
+      body.put("title", invalidTitle);
+      mockMvc
+          .perform(
+              post(PATH)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(body)))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    for (String invalidCategoryName : invalidCategoryNames) {
+      Map<String, Object> body = validCreatePayload();
+      body.put("name", invalidCategoryName);
+      mockMvc
+          .perform(
+              post(PATH)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(body)))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    Map<String, Object> boundaryBody = validCreatePayload();
+    boundaryBody.put("title", twoHundredEmojiTitle);
+    boundaryBody.put("name", hundredEmojiCategory);
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(boundaryBody)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    // then
+    List<Map<String, Object>> rowsA =
+        jdbcTemplate.queryForList(
+            "SELECT title, name FROM todos WHERE users_id = ?", accountA.userId());
+    Integer countB =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM todos WHERE users_id = ?", Integer.class, accountB.userId());
+    assertThat(rowsA).hasSize(1);
+    assertThat(rowsA.get(0).get("title")).isEqualTo(twoHundredEmojiTitle);
+    assertThat(rowsA.get(0).get("name")).isEqualTo(hundredEmojiCategory);
+    assertThat(countB).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-12-2: estimatedMinutes 0·음수·소수·문자열·int32 초과는 400으로 거부하고 1분·큰 정수·과거 dueDate는 허용한다")
+  void validatesEstimatedMinutesAndAllowsOneMinuteLargeMinutesAndPastDueDate() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+    createTodo(accountB, "B 기준 과제", "전공", "LOW", "2026-12-10", 45);
+
+    List<String> invalidEstimatedMinutesJson =
+        List.of("0", "-1", "1.5", "1.0", "\"60\"", "\"abc\"", "2147483648", "-2147483649");
+
+    // when
+    for (String invalidMinutes : invalidEstimatedMinutesJson) {
+      String rawJson =
+          "{"
+              + "\"title\":\"자료구조 2장 학습\","
+              + "\"name\":\"전공\","
+              + "\"priority\":\"HIGH\","
+              + "\"dueDate\":\"2026-12-10\","
+              + "\"estimatedMinutes\":"
+              + invalidMinutes
+              + "}";
+      mockMvc
+          .perform(
+              post(PATH)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(rawJson))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    createTodo(accountA, "최소 1분 과제", "전공", "HIGH", "2020-01-01", 1);
+    createTodo(accountA, "장기 학습 과제", "전공", "MEDIUM", "2026-12-10", 10000);
+    createTodo(accountA, "낮은 우선순위 과제", "전공", "LOW", "2026-12-10", 30);
+
+    // then
+    List<Map<String, Object>> rowsA =
+        jdbcTemplate.queryForList(
+            "SELECT title, priority, due_date, estimated_minutes FROM todos "
+                + "WHERE users_id = ? ORDER BY todo_id ASC",
+            accountA.userId());
+    assertThat(rowsA).hasSize(3);
+    assertThat(rowsA.get(0).get("title")).isEqualTo("최소 1분 과제");
+    assertThat(toLocalDate(rowsA.get(0).get("due_date"))).isEqualTo(LocalDate.of(2020, 1, 1));
+    assertThat(((Number) rowsA.get(0).get("estimated_minutes")).intValue()).isEqualTo(1);
+    assertThat(((Number) rowsA.get(1).get("estimated_minutes")).intValue()).isEqualTo(10000);
+    assertThat(rowsA.get(2).get("priority")).isEqualTo("LOW");
+
+    Integer countB =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM todos WHERE users_id = ?", Integer.class, accountB.userId());
+    assertThat(countB).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("BE-12-2: 잘못된 priority enum 또는 잘못된 dueDate 형식은 400 INVALID_REQUEST로 거부한다")
+  void rejectsInvalidPriorityEnumAndInvalidDueDateFormat() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "전공");
+    createCategory(accountB, "전공");
+    createTodo(accountB, "B 기준 과제", "전공", "HIGH", "2026-12-10", 60);
+
+    List<String> invalidPayloads =
+        List.of(
+            "{\"title\":\"과제\",\"name\":\"전공\",\"priority\":\"URGENT\",\"dueDate\":\"2026-12-10\",\"estimatedMinutes\":60}",
+            "{\"title\":\"과제\",\"name\":\"전공\",\"priority\":\"high\",\"dueDate\":\"2026-12-10\",\"estimatedMinutes\":60}",
+            "{\"title\":\"과제\",\"name\":\"전공\",\"priority\":\"\",\"dueDate\":\"2026-12-10\",\"estimatedMinutes\":60}",
+            "{\"title\":\"과제\",\"name\":\"전공\",\"priority\":\"HIGH\",\"dueDate\":\"2026-02-30\",\"estimatedMinutes\":60}",
+            "{\"title\":\"과제\",\"name\":\"전공\",\"priority\":\"HIGH\",\"dueDate\":\"2026-13-01\",\"estimatedMinutes\":60}",
+            "{\"title\":\"과제\",\"name\":\"전공\",\"priority\":\"HIGH\",\"dueDate\":\"2026/12/10\",\"estimatedMinutes\":60}",
+            "{\"title\":\"과제\",\"name\":\"전공\",\"priority\":\"HIGH\",\"dueDate\":\"not-a-date\",\"estimatedMinutes\":60}");
+
+    // when
+    for (String rawJson : invalidPayloads) {
+      mockMvc
+          .perform(
+              post(PATH)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(rawJson))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    // then
+    Integer countA =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM todos WHERE users_id = ?", Integer.class, accountA.userId());
+    Integer countB =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM todos WHERE users_id = ?", Integer.class, accountB.userId());
+    assertThat(countA).isZero();
+    assertThat(countB).isEqualTo(1);
+  }
+
+  private Map<String, Object> validCreatePayload() {
+    Map<String, Object> body = new HashMap<>();
+    body.put("title", "자료구조 2장 학습");
+    body.put("name", "전공");
+    body.put("priority", "HIGH");
+    body.put("dueDate", "2026-12-10");
+    body.put("estimatedMinutes", 60);
+    return body;
+  }
+
+  private void createTodo(
+      TestAccount account,
+      String title,
+      String categoryName,
+      String priority,
+      String dueDate,
+      int estimatedMinutes)
+      throws Exception {
+    Map<String, Object> body = new HashMap<>();
+    body.put("title", title);
+    body.put("name", categoryName);
+    body.put("priority", priority);
+    body.put("dueDate", dueDate);
+    body.put("estimatedMinutes", estimatedMinutes);
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + account.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(body)))
+        .andExpect(status().isOk());
+  }
+
   private void createCategory(TestAccount account, String name) throws Exception {
     mockMvc
         .perform(

@@ -1,5 +1,6 @@
 package com.tomo.todo.dto.request;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.service.command.CreateTodoCommand;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -25,6 +26,7 @@ public record TodoCreateRequest(
     @Schema(
             description = "To-do 제목 (앞뒤 공백 불가, 1~200자)",
             example = "자료구조 2장 학습",
+            maxLength = 200,
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
         @CodePointLength(max = 200)
@@ -32,6 +34,7 @@ public record TodoCreateRequest(
     @Schema(
             description = "공부 카테고리 이름 (앞뒤 공백 불가, 1~100자)",
             example = "전공",
+            maxLength = 100,
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank
         @CodePointLength(max = 100)
@@ -51,9 +54,11 @@ public record TodoCreateRequest(
     @Schema(
             description = "예상 학습시간(분, 1분 이상)",
             example = "60",
+            minimum = "1",
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotNull
         @Positive
+        @JsonDeserialize(using = StrictIntegerDeserializer.class)
         Integer estimatedMinutes,
     @Schema(
             description = "알림 시각 (선택, ISO 8601 date-time)",

@@ -210,6 +210,60 @@ class TodoControllerTest {
   }
 
   @Test
+  @DisplayName("To-do 생성 시 estimatedMinutes에 소수·문자열·int32 초과 값을 전달하면 400 INVALID_REQUEST를 반환한다")
+  void rejectsNonIntegerEstimatedMinutesOnCreate() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    List<String> invalidValues = List.of("1.5", "1.0", "\"60\"", "2147483648");
+
+    // when
+    for (String invalidValue : invalidValues) {
+      mockMvc
+          .perform(
+              post(PATH)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      "{\"title\":\"자료구조 2장 학습\",\"name\":\"전공\",\"priority\":\"HIGH\","
+                          + "\"dueDate\":\"2026-10-06\",\"estimatedMinutes\":"
+                          + invalidValue
+                          + "}"))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    // then
+    verifyNoInteractions(todoFacade);
+  }
+
+  @Test
+  @DisplayName("To-do 수정 시 estimatedMinutes에 소수·문자열·int32 초과 값을 전달하면 400 INVALID_REQUEST를 반환한다")
+  void rejectsNonIntegerEstimatedMinutesOnUpdate() throws Exception {
+    // given
+    String token = accessToken();
+    when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
+    List<String> invalidValues = List.of("1.5", "1.0", "\"60\"", "2147483648");
+
+    // when
+    for (String invalidValue : invalidValues) {
+      mockMvc
+          .perform(
+              patch(PATH + "/{todoId}", 1L)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"estimatedMinutes\":" + invalidValue + "}"))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    // then
+    verifyNoInteractions(todoFacade);
+  }
+
+  @Test
   @DisplayName("Access Token이 없으면 401 INVALID_ACCESS_TOKEN을 반환한다")
   void rejectsMissingToken() throws Exception {
     // when
