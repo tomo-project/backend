@@ -1318,6 +1318,202 @@ class TodoQaIntegrationTest {
     assertThat(findSingleTodoRow(accountB.userId())).isEqualTo(beforeRowB);
   }
 
+  @Test
+  @DisplayName("BE-14-2: A 목록·필터·정렬·전 페이지 조회에서 B의 To-do ID와 제목이 노출되지 않고 totalElements가 A 기준으로 계산된다")
+  void excludesOtherUsersTodosAcrossAllFiltersSortsAndPages() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountA, "공통카테고리");
+    createCategory(accountB, "공통카테고리");
+
+    LocalDate kstToday = LocalDate.now(KST_ZONE);
+    LocalDate futureDue = kstToday.plusDays(3);
+    String futureReminder =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(6, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+
+    long aTodayReminderId =
+        createTodoAndGetId(
+            accountA, "A-오늘-알림", "공통카테고리", "MEDIUM", kstToday.toString(), 40, futureReminder);
+    long aFutureReminderId =
+        createTodoAndGetId(
+            accountA, "A-미래-알림", "공통카테고리", "LOW", futureDue.toString(), 50, futureReminder);
+    long aFuturePlainId =
+        createTodoAndGetId(accountA, "A-미래-일반", "공통카테고리", "HIGH", futureDue.toString(), 60, null);
+
+    long bTodayReminderId =
+        createTodoAndGetId(
+            accountB, "B-비공개-오늘-알림", "공통카테고리", "HIGH", kstToday.toString(), 5, futureReminder);
+    long bFutureReminderId =
+        createTodoAndGetId(
+            accountB, "B-비공개-미래-알림", "공통카테고리", "HIGH", futureDue.toString(), 10, futureReminder);
+    long bFuturePlainId =
+        createTodoAndGetId(
+            accountB, "B-비공개-미래-일반", "공통카테고리", "HIGH", futureDue.toString(), 15, null);
+    long bShortId =
+        createTodoAndGetId(accountB, "B-비공개-초단기", "공통카테고리", "HIGH", kstToday.toString(), 1, null);
+
+    List<Long> bIds = List.of(bTodayReminderId, bFutureReminderId, bFuturePlainId, bShortId);
+    List<Map<String, Object>> beforeRowsB =
+        jdbcTemplate.queryForList(
+            "SELECT todo_id, title, updated_at FROM todos WHERE users_id = ? ORDER BY todo_id ASC",
+            accountB.userId());
+
+    // when
+    List<Long> collectedAllPageIdsA = new ArrayList<>();
+    for (int page = 0; page <= 2; page++) {
+      MvcResult pageResult =
+          mockMvc
+              .perform(
+                  get(PATH)
+                      .param("page", String.valueOf(page))
+                      .param("size", "2")
+                      .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.success").value(true))
+              .andExpect(jsonPath("$.data.page").value(page))
+              .andExpect(jsonPath("$.data.size").value(2))
+              .andExpect(jsonPath("$.data.totalElements").value(3))
+              .andReturn();
+      assertThat(pageResult.getResponse().getContentAsString()).doesNotContain("B-비공개");
+      collectedAllPageIdsA.addAll(extractTodoIds(pageResult));
+    }
+
+    MvcResult todayResultA =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "TODAY")
+                    .param("sort", "ESTIMATED_MINUTES")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    MvcResult expectedReminderResultA =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("status", "EXPECTED")
+                    .param("filter", "REMINDER")
+                    .param("sort", "PRIORITY")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    MvcResult datePlainResultA =
+        mockMvc
+            .perform(
+                get(PATH)
+                    .param("date", futureDue.toString())
+                    .param("filter", "NO_REMINDER")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andReturn();
+
+    MvcResult listResultB =
+        mockMvc
+            .perform(
+                get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalElements").value(4))
+            .andReturn();
+
+    // then
+    assertThat(collectedAllPageIdsA)
+        .containsExactlyInAnyOrder(aTodayReminderId, aFutureReminderId, aFuturePlainId)
+        .doesNotContainAnyElementsOf(bIds);
+    assertThat(extractTodoIds(todayResultA)).containsExactly(aTodayReminderId);
+    assertThat(todayResultA.getResponse().getContentAsString()).doesNotContain("B-비공개");
+    assertThat(extractTodoIds(expectedReminderResultA)).containsExactly(aFutureReminderId);
+    assertThat(expectedReminderResultA.getResponse().getContentAsString()).doesNotContain("B-비공개");
+    assertThat(extractTodoIds(datePlainResultA)).containsExactly(aFuturePlainId);
+    assertThat(datePlainResultA.getResponse().getContentAsString()).doesNotContain("B-비공개");
+    assertThat(extractTodoIds(listResultB)).containsExactlyInAnyOrderElementsOf(bIds);
+    assertThat(listResultB.getResponse().getContentAsString())
+        .doesNotContain("A-오늘")
+        .doesNotContain("A-미래");
+
+    List<Map<String, Object>> afterRowsB =
+        jdbcTemplate.queryForList(
+            "SELECT todo_id, title, updated_at FROM todos WHERE users_id = ? ORDER BY todo_id ASC",
+            accountB.userId());
+    assertThat(afterRowsB).isEqualTo(beforeRowsB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-14-2: B에게 일치 데이터가 있어도 A에 조건 일치 To-do가 없으면 예외 없이 HTTP 200 빈 목록과 totalElements=0을 반환한다")
+  void returnsEmptyListWithHttp200WhenAccountHasNoMatchingTodosDespiteOtherUsersData()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    createCategory(accountB, "B전용카테고리");
+
+    LocalDate kstToday = LocalDate.now(KST_ZONE);
+    LocalDate futureDue = kstToday.plusDays(4);
+    String futureReminder =
+        OffsetDateTime.ofInstant(
+                clock.instant().plus(6, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), KST_ZONE)
+            .toString();
+
+    createTodoAndGetId(
+        accountB, "B-오늘-유일과제", "B전용카테고리", "HIGH", kstToday.toString(), 30, futureReminder);
+    createTodoAndGetId(accountB, "B-미래-유일과제", "B전용카테고리", "MEDIUM", futureDue.toString(), 45, null);
+
+    List<Map<String, Object>> beforeRowsB =
+        jdbcTemplate.queryForList(
+            "SELECT todo_id, title, updated_at FROM todos WHERE users_id = ? ORDER BY todo_id ASC",
+            accountB.userId());
+
+    List<Map<String, String>> queries =
+        List.of(
+            Map.of(),
+            Map.of("status", "TODAY"),
+            Map.of("status", "EXPECTED"),
+            Map.of("filter", "REMINDER"),
+            Map.of("filter", "NO_REMINDER"),
+            Map.of("date", kstToday.toString(), "page", "0", "size", "2"));
+
+    // when
+    for (Map<String, String> params : queries) {
+      MockHttpServletRequestBuilder requestBuilder =
+          get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken());
+      for (Map.Entry<String, String> entry : params.entrySet()) {
+        requestBuilder.param(entry.getKey(), entry.getValue());
+      }
+      MvcResult result =
+          mockMvc
+              .perform(requestBuilder)
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.success").value(true))
+              .andExpect(jsonPath("$.data.todo.length()").value(0))
+              .andExpect(jsonPath("$.data.totalElements").value(0))
+              .andReturn();
+      assertThat(result.getResponse().getContentAsString())
+          .doesNotContain("B-오늘-유일과제")
+          .doesNotContain("B-미래-유일과제")
+          .doesNotContain("B전용카테고리");
+    }
+
+    // then
+    Integer countA =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM todos WHERE users_id = ?", Integer.class, accountA.userId());
+    assertThat(countA).isZero();
+
+    List<Map<String, Object>> afterRowsB =
+        jdbcTemplate.queryForList(
+            "SELECT todo_id, title, updated_at FROM todos WHERE users_id = ? ORDER BY todo_id ASC",
+            accountB.userId());
+    assertThat(afterRowsB).isEqualTo(beforeRowsB);
+  }
+
   private Map<String, Object> validCreatePayload() {
     Map<String, Object> body = new HashMap<>();
     body.put("title", "자료구조 2장 학습");
