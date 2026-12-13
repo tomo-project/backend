@@ -31,7 +31,9 @@ import com.tomo.user.repository.LoginSessionRepository;
 import com.tomo.user.repository.UserRepository;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -73,6 +75,8 @@ class RetrospectiveQaIntegrationTest {
   private static final String RECORD_DETAIL_PATH = "/api/v1/focus-records/{recordId}";
   private static final String FOCUS_SESSION_DETAIL_PATH =
       "/api/v1/focus-sessions/sessionList/{sessionId}";
+  private static final String FOCUS_STATISTICS_PATH = "/api/v1/statistics/focus";
+  private static final ZoneId KST_ZONE = ZoneId.of("Asia/Seoul");
 
   @Autowired private MockMvc mockMvc;
   @Autowired private ObjectMapper objectMapper;
@@ -1052,6 +1056,136 @@ class RetrospectiveQaIntegrationTest {
     assertThat(fetchDistractionCodes(recordIdA)).containsExactly("NOISE");
   }
 
+  @Test
+  @DisplayName(
+      "BE-26-2: A 계정이 B 소유 회고를 수정 요청하면 403 FOCUS_RECORD_UPDATE_FORBIDDEN으로 거부하고 B의 회고·방해요소·세션·통계를 유지한다")
+  void rejectsUpdatingOtherUsersReflectionAndPreservesTargetData() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(2)
+            .truncatedTo(ChronoUnit.SECONDS);
+    LocalDate targetKstDate =
+        baseStartedAt.atZone(ZoneOffset.UTC).withZoneSameInstant(KST_ZONE).toLocalDate();
+
+    String controlSessionIdA =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 20);
+    String sessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+
+    long controlRecordIdA =
+        postReflection(
+            accountA,
+            controlSessionIdA,
+            Map.of("focusScore", 5, "distractions", List.of("NOISE"), "note", "A 대조군 회고"));
+
+    Map<String, Object> originalPayloadB = new HashMap<>();
+    originalPayloadB.put("focusScore", 4);
+    originalPayloadB.put("distractions", List.of("SMARTPHONE_SNS", "FATIGUE"));
+    originalPayloadB.put("otherDistraction", "B 기타");
+    originalPayloadB.put("note", "B 원본 회고");
+    long recordIdB = postReflection(accountB, sessionIdB, originalPayloadB);
+
+    JsonNode reflectionDetailBeforeB = fetchReflectionDetail(accountB, recordIdB);
+    JsonNode sessionDetailBeforeB = fetchSessionDetail(accountB, sessionIdB);
+    JsonNode statisticsBeforeB = fetchFocusStatistics(accountB, targetKstDate);
+    Map<String, Object> reflectionRowBeforeB = fetchReflectionRow(recordIdB);
+    Map<String, Object> sessionRowBeforeB = fetchSessionRow(sessionIdB);
+    List<Map<String, Object>> roundsBeforeB = fetchRoundRows(sessionIdB);
+    List<Map<String, Object>> intervalsBeforeB = fetchIntervalRows(sessionIdB);
+    Map<String, Object> controlReflectionBeforeA = fetchReflectionRow(controlRecordIdA);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    Map<String, Object> unauthorizedPatchPayload = new HashMap<>();
+    unauthorizedPatchPayload.put("focusScore", 1);
+    unauthorizedPatchPayload.put("distractions", List.of("OTHER"));
+    unauthorizedPatchPayload.put("otherDistraction", "탈취 시도");
+    unauthorizedPatchPayload.put("note", "타인 수정 시도");
+
+    // when
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, recordIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(unauthorizedPatchPayload)))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_RECORD_UPDATE_FORBIDDEN"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    assertThat(fetchReflectionDetail(accountB, recordIdB).path("data"))
+        .isEqualTo(reflectionDetailBeforeB.path("data"));
+    assertThat(fetchSessionDetail(accountB, sessionIdB).path("data"))
+        .isEqualTo(sessionDetailBeforeB.path("data"));
+    assertThat(fetchFocusStatistics(accountB, targetKstDate).path("data"))
+        .isEqualTo(statisticsBeforeB.path("data"));
+    assertThat(fetchReflectionRow(recordIdB)).isEqualTo(reflectionRowBeforeB);
+    assertThat(fetchDistractionCodes(recordIdB))
+        .containsExactlyInAnyOrder("SMARTPHONE_SNS", "FATIGUE");
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(sessionRowBeforeB);
+    assertThat(fetchRoundRows(sessionIdB)).isEqualTo(roundsBeforeB);
+    assertThat(fetchIntervalRows(sessionIdB)).isEqualTo(intervalsBeforeB);
+    assertThat(fetchReflectionRow(controlRecordIdA)).isEqualTo(controlReflectionBeforeA);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-26-2: 존재하지 않는 recordId로 회고 수정을 요청하면 404 FOCUS_RECORD_NOT_FOUND로 거부하고 기존 데이터에 영향이 없다")
+  void rejectsUpdatingNonExistentReflectionWithNotFound() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(2)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String sessionIdA =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    String sessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    long recordIdA =
+        postReflection(accountA, sessionIdA, Map.of("focusScore", 4, "note", "A 기존 회고"));
+    long recordIdB =
+        postReflection(accountB, sessionIdB, Map.of("focusScore", 3, "note", "B 기존 회고"));
+
+    Map<String, Object> reflectionBeforeA = fetchReflectionRow(recordIdA);
+    Map<String, Object> reflectionBeforeB = fetchReflectionRow(recordIdB);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+    long missingRecordId = 999_999_999L;
+
+    // when
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, missingRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(Map.of("focusScore", 5, "note", "미존재 수정"))))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_RECORD_NOT_FOUND"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    assertThat(fetchReflectionRow(recordIdA)).isEqualTo(reflectionBeforeA);
+    assertThat(fetchReflectionRow(recordIdB)).isEqualTo(reflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
   private long postReflection(
       TestAccount account, String sessionId, Map<String, Object> requestBody) throws Exception {
     MvcResult result =
@@ -1078,6 +1212,30 @@ class RetrospectiveQaIntegrationTest {
             .perform(
                 get(FOCUS_SESSION_DETAIL_PATH, sessionId)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + account.accessToken()))
+            .andExpect(status().isOk())
+            .andReturn();
+    return objectMapper.readTree(result.getResponse().getContentAsString());
+  }
+
+  private JsonNode fetchReflectionDetail(TestAccount account, long recordId) throws Exception {
+    MvcResult result =
+        mockMvc
+            .perform(
+                get(RECORD_DETAIL_PATH, recordId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + account.accessToken()))
+            .andExpect(status().isOk())
+            .andReturn();
+    return objectMapper.readTree(result.getResponse().getContentAsString());
+  }
+
+  private JsonNode fetchFocusStatistics(TestAccount account, LocalDate date) throws Exception {
+    MvcResult result =
+        mockMvc
+            .perform(
+                get(FOCUS_STATISTICS_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + account.accessToken())
+                    .param("period", "DAY")
+                    .param("date", date.toString()))
             .andExpect(status().isOk())
             .andReturn();
     return objectMapper.readTree(result.getResponse().getContentAsString());
