@@ -126,11 +126,10 @@ public record FocusReflectionUpdateRequest(
       EnumSet<UpdateFocusReflectionCommand.Field> providedFields =
           EnumSet.noneOf(UpdateFocusReflectionCommand.Field.class);
       Integer focusScore =
-          readField(
+          readStrictIntegerField(
               root,
               "focusScore",
               UpdateFocusReflectionCommand.Field.FOCUS_SCORE,
-              Integer.class,
               context,
               providedFields);
       List<FocusDistractionCode> distractions = readDistractions(root, context, providedFields);
@@ -187,6 +186,27 @@ public record FocusReflectionUpdateRequest(
       return context.readTreeAsValue(valueNode, valueType);
     }
 
+    private Integer readStrictIntegerField(
+        JsonNode root,
+        String propertyName,
+        UpdateFocusReflectionCommand.Field field,
+        DeserializationContext context,
+        EnumSet<UpdateFocusReflectionCommand.Field> providedFields)
+        throws IOException {
+      if (!root.has(propertyName)) {
+        return null;
+      }
+      providedFields.add(field);
+      JsonNode valueNode = root.get(propertyName);
+      if (valueNode == null || valueNode.isNull()) {
+        return null;
+      }
+      if (!valueNode.isIntegralNumber() || !valueNode.canConvertToInt()) {
+        return context.reportInputMismatch(Integer.class, "%s 필드는 int32 정수여야 합니다.", propertyName);
+      }
+      return valueNode.intValue();
+    }
+
     /**
      * JSON 객체에서 방해요소 배열 속성을 읽어 명시 여부를 기록하고 {@link FocusDistractionCode} 목록으로 변환한다.
      *
@@ -219,6 +239,9 @@ public record FocusReflectionUpdateRequest(
       for (JsonNode element : valueNode) {
         if (element == null || element.isNull()) {
           distractions.add(null);
+        } else if (!element.isTextual()) {
+          context.reportInputMismatch(FocusDistractionCode.class, "distractions 원소는 문자열 코드여야 합니다.");
+          return null;
         } else {
           distractions.add(context.readTreeAsValue(element, FocusDistractionCode.class));
         }

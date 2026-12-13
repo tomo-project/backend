@@ -1579,6 +1579,671 @@ class RetrospectiveQaIntegrationTest {
         .isEqualTo(outboxCountBefore);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-37: focusScore 0·1·5·6·소수·문자열·null과 distractions 전체 허용 Enum·잘못된 문자열·중복·null 원소를 생성과 수정에서 검증한다")
+  void validatesFocusScoreBoundariesTypesAndAllDistractionEnumsOnCreateAndUpdate()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(4)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String minScoreSessionId =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    String maxScoreSessionId =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.STOPPED, baseStartedAt.plusMinutes(30), 15);
+    String allEnumSessionId =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt.plusMinutes(60), 25);
+    String patchSessionId =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt.plusMinutes(90), 25);
+    String controlSessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+
+    long patchRecordId =
+        postReflection(
+            accountA,
+            patchSessionId,
+            Map.of("focusScore", 3, "distractions", List.of("SMARTPHONE_SNS"), "note", "초기"));
+    long controlRecordIdB =
+        postReflection(
+            accountB,
+            controlSessionIdB,
+            Map.of("focusScore", 4, "distractions", List.of("FATIGUE"), "note", "B 대조군"));
+
+    Map<String, Object> patchReflectionBefore = fetchReflectionRow(patchRecordId);
+    Map<String, Object> controlReflectionBeforeB = fetchReflectionRow(controlRecordIdB);
+    Map<String, Object> allEnumSessionBefore = fetchSessionRow(allEnumSessionId);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    List<String> invalidCreateBodies =
+        List.of(
+            "{\"focusScore\":0}",
+            "{\"focusScore\":6}",
+            "{\"focusScore\":3.5}",
+            "{\"focusScore\":4.0}",
+            "{\"focusScore\":\"4\"}",
+            "{\"focusScore\":null}",
+            "{\"focusScore\":4,\"distractions\":[\"UNKNOWN_CODE\"]}",
+            "{\"focusScore\":4,\"distractions\":[\"smartphone_sns\"]}",
+            "{\"focusScore\":4,\"distractions\":[\"\"]}",
+            "{\"focusScore\":4,\"distractions\":[\"NOISE\",\"NOISE\"]}",
+            "{\"focusScore\":4,\"distractions\":[\"NOISE\",null]}");
+
+    // when: 1) POST 무효 경계·소수·null·잘못된 Enum·중복 거부
+    for (String invalidBody : invalidCreateBodies) {
+      mockMvc
+          .perform(
+              post(REFLECTION_PATH, minScoreSessionId)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(invalidBody))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+    assertThat(countReflectionsBySessionId(minScoreSessionId)).isZero();
+    assertThat(countDistractionsBySessionId(minScoreSessionId)).isZero();
+
+    // when: 2) POST 유효 경계값(1, 5) 및 전체 6개 허용 Enum 저장
+    long minScoreRecordId = postReflection(accountA, minScoreSessionId, Map.of("focusScore", 1));
+    long maxScoreRecordId = postReflection(accountA, maxScoreSessionId, Map.of("focusScore", 5));
+
+    List<String> allAllowedEnums =
+        List.of(
+            "SMARTPHONE_SNS",
+            "NOISE",
+            "FATIGUE",
+            "DISTRACTING_THOUGHTS",
+            "OTHERS_INTERRUPTION",
+            "OTHER");
+    long allEnumRecordId =
+        postReflection(
+            accountA,
+            allEnumSessionId,
+            Map.of("focusScore", 4, "distractions", allAllowedEnums, "note", "전체 Enum"));
+
+    // when: 3) PATCH 무효 경계·소수·문자열·null·잘못된 Enum·비문자열·중복 거부
+    List<String> invalidPatchBodies =
+        List.of(
+            "{\"focusScore\":0}",
+            "{\"focusScore\":6}",
+            "{\"focusScore\":3.5}",
+            "{\"focusScore\":4.0}",
+            "{\"focusScore\":\"4\"}",
+            "{\"focusScore\":null}",
+            "{\"distractions\":[\"UNKNOWN_CODE\"]}",
+            "{\"distractions\":[\"fatigue\"]}",
+            "{\"distractions\":[\"\"]}",
+            "{\"distractions\":[0]}",
+            "{\"distractions\":[\"FATIGUE\",\"FATIGUE\"]}",
+            "{\"distractions\":[\"FATIGUE\",null]}");
+
+    for (String invalidBody : invalidPatchBodies) {
+      mockMvc
+          .perform(
+              patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(invalidBody))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+    assertThat(fetchReflectionRow(patchRecordId)).isEqualTo(patchReflectionBefore);
+    assertThat(fetchDistractionCodes(patchRecordId)).containsExactly("SMARTPHONE_SNS");
+
+    // when: 4) PATCH 유효 경계값(1 -> 5) 및 전체 6개 허용 Enum 수정
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"focusScore\":1}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true));
+    assertThat(((Number) fetchReflectionRow(patchRecordId).get("focus_score")).intValue())
+        .isEqualTo(1);
+
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        Map.of("focusScore", 5, "distractions", allAllowedEnums))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true));
+
+    // then
+    assertThat(((Number) fetchReflectionRow(minScoreRecordId).get("focus_score")).intValue())
+        .isEqualTo(1);
+    assertThat(((Number) fetchReflectionRow(maxScoreRecordId).get("focus_score")).intValue())
+        .isEqualTo(5);
+    assertThat(fetchDistractionCodes(allEnumRecordId))
+        .containsExactlyInAnyOrderElementsOf(allAllowedEnums);
+
+    mockMvc
+        .perform(
+            get(RECORD_DETAIL_PATH, allEnumRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.distractions.length()").value(6));
+
+    assertThat(((Number) fetchReflectionRow(patchRecordId).get("focus_score")).intValue())
+        .isEqualTo(5);
+    assertThat(fetchDistractionCodes(patchRecordId))
+        .containsExactlyInAnyOrderElementsOf(allAllowedEnums);
+    assertThat(fetchSessionRow(allEnumSessionId)).isEqualTo(allEnumSessionBefore);
+    assertThat(fetchReflectionRow(controlRecordIdB)).isEqualTo(controlReflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-37: OTHER 독립 조합과 PATCH 부분 수정·초기화 및 500 코드포인트 경계를 검증한다")
+  void validatesOtherCombinationsPartialPatchResetAnd500CodePoints() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(4)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String otherOnlyCodeSessionId =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    String otherTextWithoutCodeSessionId =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt.plusMinutes(30), 25);
+    String otherTextOnlySessionId =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.STOPPED, baseStartedAt.plusMinutes(60), 15);
+    String patchSessionId =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt.plusMinutes(90), 25);
+    String controlSessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+
+    long controlRecordIdB =
+        postReflection(
+            accountB,
+            controlSessionIdB,
+            Map.of("focusScore", 4, "distractions", List.of("NOISE"), "note", "B 대조군"));
+    Map<String, Object> controlReflectionBeforeB = fetchReflectionRow(controlRecordIdB);
+    Map<String, Object> patchSessionBefore = fetchSessionRow(patchSessionId);
+    List<Map<String, Object>> patchRoundsBefore = fetchRoundRows(patchSessionId);
+    List<Map<String, Object>> patchIntervalsBefore = fetchIntervalRows(patchSessionId);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    // when: 1) OTHER 코드 단독 / otherDistraction 단독·타 코드 조합 (필수 연동 없음)
+    long otherOnlyCodeRecordId =
+        postReflection(
+            accountA,
+            otherOnlyCodeSessionId,
+            Map.of("focusScore", 3, "distractions", List.of("OTHER")));
+    long otherTextWithoutCodeRecordId =
+        postReflection(
+            accountA,
+            otherTextWithoutCodeSessionId,
+            Map.of("focusScore", 4, "distractions", List.of("NOISE"), "otherDistraction", "택배 도착"));
+    long otherTextOnlyRecordId =
+        postReflection(
+            accountA,
+            otherTextOnlySessionId,
+            Map.of("focusScore", 4, "otherDistraction", "단독 기타 문구"));
+
+    // when: 2) PATCH 500 코드포인트·부분 유지·초기화(null/[]/공백)·빈 객체 거부 검증
+    String maxEmoji500 = "🔥".repeat(500);
+    String overEmoji501 = "🔥".repeat(501);
+    long patchRecordId =
+        postReflection(
+            accountA,
+            patchSessionId,
+            Map.of(
+                "focusScore",
+                4,
+                "distractions",
+                List.of("SMARTPHONE_SNS", "FATIGUE"),
+                "otherDistraction",
+                maxEmoji500,
+                "note",
+                maxEmoji500));
+
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("note", overEmoji501))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("otherDistraction", overEmoji501))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+    // note만 부분 수정 -> 나머지 유지 확인
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"note\":\"메모만 부분 수정\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    Map<String, Object> afterPartialPatch = fetchReflectionRow(patchRecordId);
+    assertThat(((Number) afterPartialPatch.get("focus_score")).intValue()).isEqualTo(4);
+    assertThat(afterPartialPatch.get("other_distraction")).isEqualTo(maxEmoji500);
+    assertThat(afterPartialPatch.get("note")).isEqualTo("메모만 부분 수정");
+    assertThat(fetchDistractionCodes(patchRecordId))
+        .containsExactlyInAnyOrder("SMARTPHONE_SNS", "FATIGUE");
+
+    // distractions=null 초기화 후 다시 채웠다가 [] 초기화, text null 및 공백 초기화
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"distractions\":null,\"otherDistraction\":\"  \\t  \",\"note\":null}"))
+        .andExpect(status().isOk());
+
+    Map<String, Object> afterNullAndBlankReset = fetchReflectionRow(patchRecordId);
+    assertThat(fetchDistractionCodes(patchRecordId)).isEmpty();
+    assertThat(afterNullAndBlankReset.get("other_distraction")).isNull();
+    assertThat(afterNullAndBlankReset.get("note")).isNull();
+
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"distractions\":[\"OTHER\"],\"otherDistraction\":\"복원\",\"note\":\"복원\"}"))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"distractions\":[],\"otherDistraction\":null,\"note\":\" \\n \"}"))
+        .andExpect(status().isOk());
+
+    // then
+    assertThat(fetchDistractionCodes(otherOnlyCodeRecordId)).containsExactly("OTHER");
+    assertThat(fetchReflectionRow(otherOnlyCodeRecordId).get("other_distraction")).isNull();
+    assertThat(fetchDistractionCodes(otherTextWithoutCodeRecordId)).containsExactly("NOISE");
+    assertThat(fetchReflectionRow(otherTextWithoutCodeRecordId).get("other_distraction"))
+        .isEqualTo("택배 도착");
+    assertThat(fetchDistractionCodes(otherTextOnlyRecordId)).isEmpty();
+    assertThat(fetchReflectionRow(otherTextOnlyRecordId).get("other_distraction"))
+        .isEqualTo("단독 기타 문구");
+
+    Map<String, Object> finalPatchRow = fetchReflectionRow(patchRecordId);
+    assertThat(((Number) finalPatchRow.get("focus_score")).intValue()).isEqualTo(4);
+    assertThat(fetchDistractionCodes(patchRecordId)).isEmpty();
+    assertThat(finalPatchRow.get("other_distraction")).isNull();
+    assertThat(finalPatchRow.get("note")).isNull();
+
+    assertThat(fetchSessionRow(patchSessionId)).isEqualTo(patchSessionBefore);
+    assertThat(fetchRoundRows(patchSessionId)).isEqualTo(patchRoundsBefore);
+    assertThat(fetchIntervalRows(patchSessionId)).isEqualTo(patchIntervalsBefore);
+    assertThat(fetchReflectionRow(controlRecordIdB)).isEqualTo(controlReflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-37: 동시 회고 생성·수정 경합과 stale updated_at 충돌 시 정합성과 원본 세션 불변을 유지한다")
+  void maintainsConsistencyUnderConcurrentCreateUpdateAndStaleConflict() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(3)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String concurrentCreateSessionId =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    String concurrentPatchSessionId =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt.plusMinutes(30), 25);
+    String controlSessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+
+    long patchRecordId =
+        postReflection(
+            accountA,
+            concurrentPatchSessionId,
+            Map.of(
+                "focusScore", 3, "distractions", List.of("SMARTPHONE_SNS"), "note", "초기 동시 수정 대상"));
+    long controlRecordIdB =
+        postReflection(
+            accountB,
+            controlSessionIdB,
+            Map.of("focusScore", 4, "distractions", List.of("FATIGUE"), "note", "B 대조군"));
+
+    Map<String, Object> createSessionBefore = fetchSessionRow(concurrentCreateSessionId);
+    Map<String, Object> patchSessionBefore = fetchSessionRow(concurrentPatchSessionId);
+    Map<String, Object> controlReflectionBeforeB = fetchReflectionRow(controlRecordIdB);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    // when: 1) 동일 종료 세션 동시 POST 경합
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    CountDownLatch createStart = new CountDownLatch(1);
+    List<ConcurrentCreateSpec> createSpecs =
+        List.of(
+            new ConcurrentCreateSpec(4, List.of("SMARTPHONE_SNS"), "동시생성-1"),
+            new ConcurrentCreateSpec(2, List.of("NOISE", "FATIGUE"), "동시생성-2"));
+
+    List<HttpOutcome> createOutcomes = new ArrayList<>();
+    try {
+      List<Future<HttpOutcome>> futures = new ArrayList<>();
+      for (ConcurrentCreateSpec spec : createSpecs) {
+        Callable<HttpOutcome> task =
+            () -> {
+              assertThat(createStart.await(10, TimeUnit.SECONDS)).isTrue();
+              MvcResult result =
+                  mockMvc
+                      .perform(
+                          post(REFLECTION_PATH, concurrentCreateSessionId)
+                              .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                              .contentType(MediaType.APPLICATION_JSON)
+                              .content(
+                                  objectMapper.writeValueAsString(
+                                      Map.of(
+                                          "focusScore",
+                                          spec.focusScore(),
+                                          "distractions",
+                                          spec.distractions(),
+                                          "note",
+                                          spec.note()))))
+                      .andReturn();
+              int status = result.getResponse().getStatus();
+              JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+              return new HttpOutcome(
+                  status,
+                  body.path("error").path("code").asText(""),
+                  body.path("data").path("recordId").asLong(-1L));
+            };
+        futures.add(executor.submit(task));
+      }
+      createStart.countDown();
+      for (Future<HttpOutcome> future : futures) {
+        createOutcomes.add(future.get(15, TimeUnit.SECONDS));
+      }
+
+      // when: 2) 동일 회고 동시 PATCH 경합
+      CountDownLatch patchStart = new CountDownLatch(1);
+      List<ConcurrentCreateSpec> patchSpecs =
+          List.of(
+              new ConcurrentCreateSpec(2, List.of("NOISE"), "동시수정-A"),
+              new ConcurrentCreateSpec(5, List.of("FATIGUE", "OTHER"), "동시수정-B"));
+      List<HttpOutcome> patchOutcomes = new ArrayList<>();
+      List<Future<HttpOutcome>> patchFutures = new ArrayList<>();
+      for (ConcurrentCreateSpec spec : patchSpecs) {
+        Callable<HttpOutcome> task =
+            () -> {
+              assertThat(patchStart.await(10, TimeUnit.SECONDS)).isTrue();
+              MvcResult result =
+                  mockMvc
+                      .perform(
+                          patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                              .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                              .contentType(MediaType.APPLICATION_JSON)
+                              .content(
+                                  objectMapper.writeValueAsString(
+                                      Map.of(
+                                          "focusScore",
+                                          spec.focusScore(),
+                                          "distractions",
+                                          spec.distractions(),
+                                          "note",
+                                          spec.note()))))
+                      .andReturn();
+              int status = result.getResponse().getStatus();
+              JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+              return new HttpOutcome(status, body.path("error").path("code").asText(""), -1L);
+            };
+        patchFutures.add(executor.submit(task));
+      }
+      patchStart.countDown();
+      for (Future<HttpOutcome> future : patchFutures) {
+        patchOutcomes.add(future.get(15, TimeUnit.SECONDS));
+      }
+
+      // then: 2) 동시 PATCH 응답·원자 일관성 확인
+      assertThat(patchOutcomes)
+          .allSatisfy(
+              outcome ->
+                  assertThat(
+                          outcome.status() == 200
+                              || (outcome.status() == 409
+                                  && "FOCUS_RECORD_UPDATE_CONFLICT".equals(outcome.errorCode())))
+                      .isTrue());
+      assertThat(patchOutcomes.stream().filter(outcome -> outcome.status() == 200).count())
+          .isGreaterThanOrEqualTo(1L);
+
+      Map<String, Object> afterConcurrentPatchRow = fetchReflectionRow(patchRecordId);
+      List<String> afterConcurrentPatchDistractions = fetchDistractionCodes(patchRecordId);
+      if ("동시수정-A".equals(afterConcurrentPatchRow.get("note"))) {
+        assertThat(((Number) afterConcurrentPatchRow.get("focus_score")).intValue()).isEqualTo(2);
+        assertThat(afterConcurrentPatchDistractions).containsExactly("NOISE");
+      } else {
+        assertThat(afterConcurrentPatchRow.get("note")).isEqualTo("동시수정-B");
+        assertThat(((Number) afterConcurrentPatchRow.get("focus_score")).intValue()).isEqualTo(5);
+        assertThat(afterConcurrentPatchDistractions).containsExactlyInAnyOrder("FATIGUE", "OTHER");
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+
+    // when: 3) stale updated_at 기준 조건부 수정 충돌(409 FOCUS_RECORD_UPDATE_CONFLICT) 검증
+    FocusReflectionUpdateTarget staleTarget =
+        retrospectiveCommandService.getReflectionForUpdate(patchRecordId);
+    mockMvc
+        .perform(
+            patch(UPDATE_REFLECTION_PATH, patchRecordId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"focusScore\":4,\"distractions\":[\"SMARTPHONE_SNS\"],\"note\":\"최신\"}"))
+        .andExpect(status().isOk());
+
+    Map<String, Object> latestPatchRow = fetchReflectionRow(patchRecordId);
+    UpdateFocusReflectionCommand staleCommand =
+        new UpdateFocusReflectionCommand(
+            accountA.userId(),
+            patchRecordId,
+            1,
+            List.of(FocusDistractionCode.OTHER),
+            "stale",
+            "stale",
+            Set.of(
+                UpdateFocusReflectionCommand.Field.FOCUS_SCORE,
+                UpdateFocusReflectionCommand.Field.DISTRACTIONS,
+                UpdateFocusReflectionCommand.Field.OTHER_DISTRACTION,
+                UpdateFocusReflectionCommand.Field.NOTE));
+    Throwable staleThrown =
+        catchThrowable(
+            () -> retrospectiveCommandService.updateReflection(staleCommand, staleTarget));
+
+    // then: 1) 동시 POST 결과, 3) stale 충돌 결과, 원본 세션·대조군 불변 확인
+    assertThat(createOutcomes.stream().filter(outcome -> outcome.status() == 200).count())
+        .isEqualTo(1L);
+    assertThat(
+            createOutcomes.stream()
+                .filter(
+                    outcome ->
+                        outcome.status() == 409
+                            && "FOCUS_RECORD_ALREADY_EXISTS".equals(outcome.errorCode()))
+                .count())
+        .isEqualTo(1L);
+    assertThat(countReflectionsBySessionId(concurrentCreateSessionId)).isEqualTo(1);
+
+    assertThat(staleThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusRecordErrorCode.FOCUS_RECORD_UPDATE_CONFLICT));
+    assertThat(FocusRecordErrorCode.FOCUS_RECORD_UPDATE_CONFLICT.httpStatus()).isEqualTo(409);
+    assertThat(fetchReflectionRow(patchRecordId)).isEqualTo(latestPatchRow);
+    assertThat(fetchDistractionCodes(patchRecordId)).containsExactly("SMARTPHONE_SNS");
+
+    assertThat(fetchSessionRow(concurrentCreateSessionId)).isEqualTo(createSessionBefore);
+    assertThat(fetchSessionRow(concurrentPatchSessionId)).isEqualTo(patchSessionBefore);
+    assertThat(fetchReflectionRow(controlRecordIdB)).isEqualTo(controlReflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-37: 방해요소 부분 저장 실패 시 회고 생성과 수정 트랜잭션이 모두 원자적으로 롤백되고 원본 세션이 유지된다")
+  void rollsBackAtomicallyWhenDistractionPersistenceFailsOnCreateOrUpdate() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(3)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String createRollbackSessionId =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    String updateRollbackSessionId =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt.plusMinutes(30), 25);
+    String controlSessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+
+    long updateRollbackRecordId =
+        postReflection(
+            accountA,
+            updateRollbackSessionId,
+            Map.of(
+                "focusScore",
+                4,
+                "distractions",
+                List.of("SMARTPHONE_SNS", "FATIGUE"),
+                "otherDistraction",
+                "원본 기타",
+                "note",
+                "원본 회고"));
+    long controlRecordIdB =
+        postReflection(
+            accountB,
+            controlSessionIdB,
+            Map.of("focusScore", 5, "distractions", List.of("NOISE"), "note", "B 대조군"));
+
+    Map<String, Object> createSessionBefore = fetchSessionRow(createRollbackSessionId);
+    Map<String, Object> updateSessionBefore = fetchSessionRow(updateRollbackSessionId);
+    List<Map<String, Object>> updateRoundsBefore = fetchRoundRows(updateRollbackSessionId);
+    List<Map<String, Object>> updateIntervalsBefore = fetchIntervalRows(updateRollbackSessionId);
+    Map<String, Object> reflectionBeforeUpdate = fetchReflectionRow(updateRollbackRecordId);
+    Map<String, Object> controlReflectionBeforeB = fetchReflectionRow(controlRecordIdB);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    jdbcTemplate.execute(
+        "ALTER TABLE reflection_distractions "
+            + "ADD CONSTRAINT chk_qa_edge37_fail_distraction "
+            + "CHECK (distraction_code <> 'OTHERS_INTERRUPTION')");
+    try {
+      // when: 1) POST 시 focus_reflections flush 후 reflection_distractions 저장 실패 -> 전체 롤백
+      mockMvc
+          .perform(
+              post(REFLECTION_PATH, createRollbackSessionId)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      objectMapper.writeValueAsString(
+                          Map.of(
+                              "focusScore",
+                              4,
+                              "distractions",
+                              List.of("NOISE", "OTHERS_INTERRUPTION"),
+                              "otherDistraction",
+                              "롤백 대상",
+                              "note",
+                              "롤백 대상"))))
+          .andExpect(status().isInternalServerError())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+      // when: 2) PATCH 시 focus_reflections 수정·기존 방해요소 삭제 후 새 방해요소 저장 실패 -> 500 및 전체 롤백
+      mockMvc
+          .perform(
+              patch(UPDATE_REFLECTION_PATH, updateRollbackRecordId)
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      objectMapper.writeValueAsString(
+                          Map.of(
+                              "focusScore",
+                              1,
+                              "distractions",
+                              List.of("NOISE", "OTHERS_INTERRUPTION"),
+                              "otherDistraction",
+                              "변경 시도",
+                              "note",
+                              "변경 시도"))))
+          .andExpect(status().isInternalServerError())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+    } finally {
+      jdbcTemplate.execute(
+          "ALTER TABLE reflection_distractions DROP CHECK chk_qa_edge37_fail_distraction");
+    }
+
+    // then
+    assertThat(countReflectionsBySessionId(createRollbackSessionId)).isZero();
+    assertThat(countDistractionsBySessionId(createRollbackSessionId)).isZero();
+
+    assertThat(fetchReflectionRow(updateRollbackRecordId)).isEqualTo(reflectionBeforeUpdate);
+    assertThat(fetchDistractionCodes(updateRollbackRecordId))
+        .containsExactlyInAnyOrder("SMARTPHONE_SNS", "FATIGUE");
+
+    assertThat(fetchSessionRow(createRollbackSessionId)).isEqualTo(createSessionBefore);
+    assertThat(fetchSessionRow(updateRollbackSessionId)).isEqualTo(updateSessionBefore);
+    assertThat(fetchRoundRows(updateRollbackSessionId)).isEqualTo(updateRoundsBefore);
+    assertThat(fetchIntervalRows(updateRollbackSessionId)).isEqualTo(updateIntervalsBefore);
+    assertThat(fetchReflectionRow(controlRecordIdB)).isEqualTo(controlReflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
   private long postReflection(
       TestAccount account, String sessionId, Map<String, Object> requestBody) throws Exception {
     MvcResult result =
