@@ -1393,6 +1393,192 @@ class RetrospectiveQaIntegrationTest {
         .isEqualTo(outboxCountBefore);
   }
 
+  @Test
+  @DisplayName(
+      "BE-27-2: A 계정이 B 소유 집중 회고 상세를 조회하면 403 FOCUS_RECORD_VIEW_FORBIDDEN으로 거부하고 본문과 세션 정보를 노출하지 않는다")
+  void rejectsViewingOtherUsersReflectionWithoutLeakingSensitiveData() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(2)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String controlSessionIdA =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 20);
+    String sessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+
+    long controlRecordIdA =
+        postReflection(accountA, controlSessionIdA, Map.of("focusScore", 5, "note", "A 대조군 회고"));
+    long recordIdB =
+        postReflection(
+            accountB,
+            sessionIdB,
+            Map.of(
+                "focusScore",
+                4,
+                "distractions",
+                List.of("SMARTPHONE_SNS", "FATIGUE"),
+                "otherDistraction",
+                "비공개 기타 방해요소",
+                "note",
+                "비공개 회고 본문"));
+
+    Map<String, Object> reflectionBeforeB = fetchReflectionRow(recordIdB);
+    Map<String, Object> sessionBeforeB = fetchSessionRow(sessionIdB);
+    Map<String, Object> controlReflectionBeforeA = fetchReflectionRow(controlRecordIdA);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    // when
+    MvcResult forbiddenResult =
+        mockMvc
+            .perform(
+                get(RECORD_DETAIL_PATH, recordIdB)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.success").value(false))
+            .andExpect(jsonPath("$.data").doesNotExist())
+            .andExpect(jsonPath("$.error.code").value("FOCUS_RECORD_VIEW_FORBIDDEN"))
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    // then
+    String responseBody = forbiddenResult.getResponse().getContentAsString();
+    assertThat(responseBody)
+        .doesNotContain(sessionIdB)
+        .doesNotContain("비공개 기타 방해요소")
+        .doesNotContain("비공개 회고 본문")
+        .doesNotContain("SMARTPHONE_SNS")
+        .doesNotContain("FATIGUE");
+
+    assertThat(fetchReflectionRow(recordIdB)).isEqualTo(reflectionBeforeB);
+    assertThat(fetchDistractionCodes(recordIdB))
+        .containsExactlyInAnyOrder("SMARTPHONE_SNS", "FATIGUE");
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(sessionBeforeB);
+    assertThat(fetchReflectionRow(controlRecordIdA)).isEqualTo(controlReflectionBeforeA);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+
+    mockMvc
+        .perform(
+            get(RECORD_DETAIL_PATH, recordIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.sessionId").value(sessionIdB))
+        .andExpect(jsonPath("$.data.note").value("비공개 회고 본문"));
+  }
+
+  @Test
+  @DisplayName("BE-27-2: 0·음수·비숫자·범위 초과 recordId로 상세 조회하면 400 INVALID_RECORD_ID로 거부한다")
+  void rejectsViewingReflectionWithInvalidRecordIdFormat() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(2)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String sessionIdA =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    String sessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    long recordIdA =
+        postReflection(accountA, sessionIdA, Map.of("focusScore", 4, "note", "A 기존 회고"));
+    long recordIdB =
+        postReflection(accountB, sessionIdB, Map.of("focusScore", 3, "note", "B 비밀 회고"));
+
+    Map<String, Object> reflectionBeforeA = fetchReflectionRow(recordIdA);
+    Map<String, Object> reflectionBeforeB = fetchReflectionRow(recordIdB);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    List<String> invalidRecordIds = List.of("0", "-1", "abc", "999999999999999999999");
+
+    // when
+    for (String invalidRecordId : invalidRecordIds) {
+      MvcResult badRequestResult =
+          mockMvc
+              .perform(
+                  get("/api/v1/focus-records/" + invalidRecordId)
+                      .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+              .andExpect(status().isBadRequest())
+              .andExpect(jsonPath("$.success").value(false))
+              .andExpect(jsonPath("$.data").doesNotExist())
+              .andExpect(jsonPath("$.error.code").value("INVALID_RECORD_ID"))
+              .andExpect(jsonPath("$.meta.requestId").exists())
+              .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+              .andReturn();
+
+      assertThat(badRequestResult.getResponse().getContentAsString())
+          .doesNotContain(sessionIdB)
+          .doesNotContain("B 비밀 회고");
+    }
+
+    // then
+    assertThat(fetchReflectionRow(recordIdA)).isEqualTo(reflectionBeforeA);
+    assertThat(fetchReflectionRow(recordIdB)).isEqualTo(reflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
+  @Test
+  @DisplayName("BE-27-2: 존재하지 않는 recordId로 상세 조회하면 404 FOCUS_RECORD_NOT_FOUND로 거부하고 기존 데이터에 영향이 없다")
+  void rejectsViewingNonExistentReflectionWithNotFound() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(2)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String sessionIdA =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    String sessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    long recordIdA =
+        postReflection(accountA, sessionIdA, Map.of("focusScore", 4, "note", "A 기존 회고"));
+    long recordIdB =
+        postReflection(accountB, sessionIdB, Map.of("focusScore", 3, "note", "B 비밀 회고"));
+
+    Map<String, Object> reflectionBeforeA = fetchReflectionRow(recordIdA);
+    Map<String, Object> reflectionBeforeB = fetchReflectionRow(recordIdB);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+    long missingRecordId = 999_999_999L;
+
+    // when
+    MvcResult notFoundResult =
+        mockMvc
+            .perform(
+                get(RECORD_DETAIL_PATH, missingRecordId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.success").value(false))
+            .andExpect(jsonPath("$.data").doesNotExist())
+            .andExpect(jsonPath("$.error.code").value("FOCUS_RECORD_NOT_FOUND"))
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    // then
+    assertThat(notFoundResult.getResponse().getContentAsString())
+        .doesNotContain(sessionIdB)
+        .doesNotContain("B 비밀 회고");
+    assertThat(fetchReflectionRow(recordIdA)).isEqualTo(reflectionBeforeA);
+    assertThat(fetchReflectionRow(recordIdB)).isEqualTo(reflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
   private long postReflection(
       TestAccount account, String sessionId, Map<String, Object> requestBody) throws Exception {
     MvcResult result =
