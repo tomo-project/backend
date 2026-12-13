@@ -1,4 +1,4 @@
-To-do, 집중 세션과 회고, 기간별 집중 통계를 제공하는 TOMO의 백엔드 저장소로, 기능별 업무 코드는 `apps:api`에서 관리하고 외부 시스템 연동은 `integrations` 모듈로 분리합니다.
+뽀모도로 집중 타이머와 To-do·학습 기록·회고·통계·알림을 하나의 흐름으로 연결하는 학습 몰입 지원 서비스 **TOMO**의 백엔드 저장소로, 기능별 업무 코드는 `apps:api`에서 관리하고 외부 시스템 연동은 `integrations` 모듈로 분리합니다.
 
 ## ⚙️ 기술 스택 (Tech Stack)
 
@@ -39,7 +39,8 @@ To-do, 집중 세션과 회고, 기간별 집중 통계를 제공하는 TOMO의 
 <p>
 <img src="https://img.shields.io/badge/WebSocket_%26_STOMP-0082C9?style=for-the-badge" alt="WebSocket and STOMP">
 <img src="https://img.shields.io/badge/RabbitMQ-FF6600?style=for-the-badge&logo=rabbitmq&logoColor=white" alt="RabbitMQ">
-<img src="https://img.shields.io/badge/Cloud_Storage-AECBFA?style=for-the-badge&logo=googlecloudstorage&logoColor=black" alt="Google Cloud Storage">
+<img src="https://img.shields.io/badge/Cloudinary-3448C5?style=for-the-badge&logo=cloudinary&logoColor=white" alt="Cloudinary">
+<img src="https://img.shields.io/badge/Firebase_FCM-DD2C00?style=for-the-badge&logo=firebase&logoColor=white" alt="Firebase Cloud Messaging">
 </p>
 
 ### Monitoring & Quality
@@ -47,6 +48,7 @@ To-do, 집중 세션과 회고, 기간별 집중 통계를 제공하는 TOMO의 
 <p>
 <img src="https://img.shields.io/badge/Prometheus-E6522C?style=for-the-badge&logo=prometheus&logoColor=white" alt="Prometheus">
 <img src="https://img.shields.io/badge/Grafana-F46800?style=for-the-badge&logo=grafana&logoColor=white" alt="Grafana">
+<img src="https://img.shields.io/badge/Grafana_Loki-F46800?style=for-the-badge&logo=grafana&logoColor=white" alt="Grafana Loki">
 <img src="https://img.shields.io/badge/JUnit_5-25A162?style=for-the-badge&logo=junit5&logoColor=white" alt="JUnit 5">
 <img src="https://img.shields.io/badge/Testcontainers-2496ED?style=for-the-badge" alt="Testcontainers">
 <img src="https://img.shields.io/badge/GitHub_Actions-2088FF?style=for-the-badge&logo=githubactions&logoColor=white" alt="GitHub Actions">
@@ -54,117 +56,128 @@ To-do, 집중 세션과 회고, 기간별 집중 통계를 제공하는 TOMO의 
 
 </div>
 
-GCP Compute Engine·Cloud SQL for MySQL·Cloud Storage를 배포 환경으로 사용하며, Docker 배포와 Prometheus·Grafana 모니터링, GitHub Actions 빌드·배포 자동화는 후속 작업으로 진행합니다.
+웹 MVP 핵심 기능(소셜 로그인·최초 가입 동의·프로필, 카테고리·To-do, 개인 집중 세션·복구·회고, 기간별 집중 통계, To-do·시스템 알림 및 FCM 웹 푸시)을 REST API(`/api/v1`) 기반으로 제공하며, 실시간 집중방(WebSocket/STOMP·RabbitMQ)·친구·같이 달리기·그룹·챌린지·랭킹 등 2차 기능과 3차 확장 기능은 단계적으로 확장합니다.
 
-외부 연동 모듈에는 의존성이 준비되어 있으며 실제 기능은 순차적으로 구현합니다.
+운영 배포 플랫폼은 GCP(Compute Engine·Cloud SQL for MySQL)를 기준으로 하며, 프로필 이미지 업로드·저장은 Cloudinary, 개발 환경은 GitHub Actions CI/CD와 Grafana Cloud(Prometheus·Loki) 모니터링 파이프라인으로 운영합니다.
 
 ## 🏗️ 백엔드 아키텍처 (Backend System Architecture)
 
-HTTP 요청은 Controller에서 받아 Service·Facade에서 처리하며, JPA 저장 구현은 실행 앱에 두고 Redis·메시징·파일 저장은 연동 모듈을 통해 연결하는 구조를 목표로 합니다.
+HTTP 요청은 Controller에서 받아 Service·Facade에서 처리하며, JPA 저장 구현은 `apps:api`에 두고 Redis·파일 저장·메시징·푸시 연동은 `integrations` 모듈로 분리합니다.
+
+개인 집중 세션은 MySQL을 원본으로 관리하고 Transactional Outbox를 통해 Redis 파생 캐시와 비동기 동기화합니다.
 
 ```mermaid
 flowchart TD
-    Client[앱 / 웹 클라이언트] -->|HTTP 요청| Security[Spring Security / OAuth2 / JWT]
+    Client["웹 클라이언트"] -->|HTTP / REST API| Security["Spring Security / OAuth2 / JWT"]
     subgraph API["apps:api · Spring Boot"]
-        Security --> Controller[Controller / HTTP DTO]
-        Controller --> Service[Service / Facade / 업무 모델]
-        Service --> Persistence[JPA Entity / Repository]
-        Docs[OpenAPI / Scalar]
-        Flyway[Flyway Migration]
-        Metrics[Actuator / Micrometer]
+        Security --> Controller["Controller / HTTP DTO"]
+        Controller --> Service["Service / Facade / 업무 모델"]
+        Service --> Persistence["JPA Entity / Repository"]
+        Docs["OpenAPI / Scalar"]
+        Flyway["Flyway Migration (V1~V8)"]
+        Metrics["Actuator / Micrometer / Logback"]
     end
     Persistence --> MySQL[(MySQL)]
     Flyway --> MySQL
-    Service --> RedisModule[integrations:redis]
+    Service --> RedisModule["integrations:redis"]
     RedisModule --> Redis[(Redis / Redisson)]
-    Service --> StorageModule[integrations:storage]
-    StorageModule --> GCS[Google Cloud Storage]
-    Service --> MessagingModule[integrations:messaging]
-    MessagingModule --> RabbitMQ[RabbitMQ]
-    Client <-->|실시간 통신 · 도입 예정| WebSocket[WebSocket / STOMP]
+    Service --> StorageModule["integrations:storage"]
+    StorageModule --> Cloudinary["Cloudinary"]
+    Service --> MessagingModule["integrations:messaging"]
+    MessagingModule --> RabbitMQ["RabbitMQ"]
+    MessagingModule --> FCM["Firebase Cloud Messaging"]
+    Client <-->|"실시간 집중방 · 2차 기능"| WebSocket["WebSocket / STOMP"]
     WebSocket --- Service
-    Metrics --> Prometheus[Prometheus]
-    Prometheus --> Grafana[Grafana]
+    Metrics --> Alloy["Grafana Alloy / Prometheus"]
+    Alloy --> Grafana["Grafana Cloud / Loki"]
 ```
 
 ## 🔐 인증 구조 (Authentication)
 
-현재는 Scalar·OpenAPI 문서의 GET 요청을 허용하고 다른 경로의 미인증 요청에는 `401`을 반환하는 기본 보안 설정을 적용했으며, 이후 아래 흐름에 따라 Google·Kakao OAuth2 로그인과 JWT 발급·검증을 구현할 예정입니다.
+Google·Kakao 소셜 로그인은 OAuth Redirect 기반 Authorization Code 방식으로 처리하며, 가입 상태에 따라 최초 가입 전용 `Signup Token`(10분) 또는 `Access Token`(1시간)과 `Refresh Token`(7일)을 HttpOnly 쿠키 대신 응답 본문으로 발급합니다.
 
 ```text
-1. 사용자가 Google 또는 Kakao 로그인을 요청한다.
-2. 서버가 소셜 인증 결과와 연결된 사용자 정보를 확인한다.
-3. 인증 결과에 따라 JWT를 발급한다.
-4. 클라이언트가 보호된 API 요청의 Authorization 헤더에 Bearer 토큰을 전달한다.
-5. 서버가 토큰과 접근 권한을 검증한 뒤 요청을 처리한다.
+1. 클라이언트가 Google 또는 Kakao 인가 코드를 전달해 소셜 로그인을 요청한다.
+2. 서버가 소셜 인증을 검증해 가입 미완료 회원에게는 Signup Token을, 가입 완료 회원에게는 로그인 세션과 Access·Refresh Token을 발급한다.
+3. 가입 미완료 회원은 필수 동의 3종(이용약관, 개인정보 수집·이용, 만 14세 이상 확인)과 닉네임·선택 프로필 이미지를 등록해 ACTIVE 상태로 전환한다.
+4. 클라이언트가 보호된 API 요청의 Authorization 헤더에 Bearer Access Token을 전달하고, 서버가 토큰·로그인 세션·계정 상태를 검증한다.
+5. Access Token 만료 시 Bearer Refresh Token으로 토큰을 회전 재발급(유효기간 7일 연장, 10초 이후 직전 토큰 재사용 탐지 시 세션 무효화)하며, 로그아웃·탈퇴 시 세션과 Refresh Token·브라우저 푸시 등록 정보를 폐기한다.
 ```
 
-기능별 Controller는 `controller/docs`의 `*ApiDocs` 인터페이스를 구현해 문서 설명을 분리하며, 인증이 필요한 API에는 `OpenApiConfig`에 등록된 `bearerAuth`를 참조하도록 `@SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)`를 선언합니다.
+기능별 Controller는 `controller/docs`의 `*ApiDocs` 인터페이스를 구현해 문서 설명을 분리하며, 인증이 필요한 API에는 `OpenApiConfig`에 등록된 `bearerAuth`(`OpenApiConfig.BEARER_AUTH`, Access/Signup Token) 또는 `refreshBearerAuth`(`OpenApiConfig.REFRESH_BEARER_AUTH`, Refresh Token)를 `@SecurityRequirement`로 선언합니다.
 
 ## 🗄️ 데이터 처리 방식 (Database & Persistence)
 
 | 구분 | 기술 | 역할 |
 | --- | --- | --- |
-| Main Database | MySQL | 사용자, To-do, 집중 세션·회고, 동의 이력과 알림 저장 |
-| ORM | Spring Data JPA / Hibernate | 엔티티 매핑과 데이터 조회·저장 |
-| Migration | Flyway | 테이블·인덱스·제약조건의 버전별 변경 관리 |
-| Cache / Lock | Redis / Redisson | 캐시·임시 상태와 필요한 작업의 분산 락 |
-| File Storage | Google Cloud Storage | 프로필 이미지 등 업로드 파일 저장 |
+| Main Database | MySQL | 사용자·소셜 인증·로그인 세션, 약관 버전·가입 동의 이력, 카테고리·To-do, 집중 세션·회차·구간·Outbox·회고, 알림 저장 |
+| ORM | Spring Data JPA / Hibernate | 엔티티 매핑과 데이터 조회·저장 (`open-in-view: false`, `ddl-auto: none`) |
+| Migration | Flyway | 테이블·인덱스·제약조건·초기 약관 데이터의 버전별 변경 관리 (`V1`~`V8`) |
+| Cache / Lock | Redis / Redisson | Refresh Token 해시·재사용 탐지, 집중 세션 파생 캐시·복구 기한 관리 및 분산 락 |
+| File Storage | Cloudinary | 프로필 이미지(JPEG·PNG·WebP 정적 이미지, 최대 5 MiB) 업로드·저장 및 미연결 이미지 정리 |
+| Messaging / Push | RabbitMQ / Firebase FCM | To-do 예약 알림 웹 푸시 발송(FCM) 및 다중 서버 실시간 이벤트 전파 기반(RabbitMQ) |
 
-초기 스키마는 `apps/api/src/main/resources/db/migration/V1__init_schema.sql`에서 정의하며, `ddl-auto: none`으로 Hibernate의 자동 스키마 생성을 끄고 Flyway로 변경 이력을 관리합니다.
+스키마 마이그레이션은 `apps/api/src/main/resources/db/migration/`에서 `V1__init_schema.sql`부터 버전 순서대로 관리하며, `ddl-auto: none`으로 Hibernate의 자동 스키마 생성을 끄고 Flyway로만 변경 이력을 적용합니다.
 
-스키마를 변경할 때는 이미 적용된 마이그레이션을 수정하지 않고 후속 버전 파일을 추가하며, 사용자 UUID는 Spring에서 생성해 저장합니다.
+이미 적용된 마이그레이션은 수정하지 않고 후속 버전 파일을 추가하며, To-do 삭제는 `deleted_at` 기반 Soft Delete로 처리해 과거 집중 기록의 연결 정보를 유지합니다.
+
+개인 집중 세션은 계정당 활성 세션 1개와 마지막 정상 접속 확인 시각(`last_seen_at`) 기준 5분(300초) 복구 기한 정책을 적용하며, MySQL 원본과 Transactional Outbox(`focus_session_outbox`)를 단일 트랜잭션으로 저장한 뒤 Redis 파생 캐시로 동기화합니다.
 
 ## 🚀 배포 및 모니터링 (Deployment & Monitoring)
 
-GCP를 기준으로 아래 구성을 준비하고 있으며, 현재 디렉터리 구조만 마련된 `infra`에 배포 파이프라인과 모니터링 서버 설정을 추가할 예정입니다.
+운영 배포 환경은 GCP(Compute Engine·Cloud SQL for MySQL)를 기준으로 설계되어 있으며, 개발 환경에서는 GitHub Actions CI/CD, systemd 기반 `tomo.service`, Grafana Cloud(Prometheus·Loki)와 Grafana Alloy 파이프라인을 구성해 운영합니다.
 
-GitHub Actions의 CI 파일은 수동 실행용 자리표시자로, 실제 빌드·테스트는 아직 연결하지 않은 상태입니다.
+- **CI (`.github/workflows/ci.yml`)**: `develop`·`main` 브랜치의 PR 및 Push 시 테스트·ArchUnit·Spotless·SpotBugs·Checkstyle·JaCoCo 커버리지 검증(라인 80%, 분기 55%)과 실행 JAR(`tomo-service.jar`) 빌드를 자동 수행합니다.
+- **Dev CD (`.github/workflows/dev-cd.yml`)**: `develop` 브랜치 CI 성공 시 검증된 JAR을 개발 서버로 배포하고 `/actuator/health` 헬스 체크를 수행하며, 기동 실패 시 직전 정상 버전으로 자동 롤백합니다.
+- **로깅 · 메트릭**: `requestId` 기반 MDC 요청 추적과 민감정보(토큰·비밀번호·API 키) 마스킹을 적용해 `stdout → systemd journal → Grafana Alloy → Grafana Cloud Loki` 경로로 로그를 수집하며, 세부 운영 절차는 [로그 모니터링 가이드](docs/monitoring-logs.md)에서 관리합니다.
 
-| 구성 요소 | 목표 기술 | 역할 |
+| 구성 요소 | 사용 기술 | 역할 |
 | --- | --- | --- |
-| 애플리케이션 서버 | Compute Engine / Docker | Spring Boot 애플리케이션 실행 |
-| 관계형 DB | Cloud SQL for MySQL | 영구 데이터 저장 |
-| 파일 저장소 | Cloud Storage | 업로드 파일 저장 |
-| 지표 수집 | Actuator / Micrometer / Prometheus | 애플리케이션 상태·지표 수집 |
-| 대시보드 | Grafana | 지표 시각화 |
-| 로그 | Logback / Loki | 로그 기록·수집·조회 |
-| CI/CD | GitHub Actions | 빌드·검증·배포 자동화 |
+| 애플리케이션 서버 | Compute Engine / systemd (`tomo.service`) / Docker | Spring Boot 실행 JAR(`tomo-service.jar`) 실행 |
+| 관계형 DB | Cloud SQL for MySQL (운영 목표) / Aiven MySQL (개발) | 영구 데이터 저장 및 TLS 연결 |
+| 캐시 · 메시징 | Redis(Valkey) / RabbitMQ(CloudAMQP) | 토큰·집중 세션 파생 캐시 및 메시징 연동 |
+| 파일 · 웹 푸시 | Cloudinary / Firebase Cloud Messaging | 프로필 이미지 저장 및 To-do 예약 웹 푸시 발송 |
+| 지표 수집 · 대시보드 | Actuator / Micrometer / Prometheus / Grafana Cloud | 애플리케이션 상태·지표 수집 및 시각화 |
+| 로그 수집 | Logback / systemd journal / Grafana Alloy / Loki | `requestId` 요청 추적 및 중앙 로그 조회 |
+| CI/CD | GitHub Actions (`ci.yml`, `dev-cd.yml`) | 품질·커버리지 검증, 빌드, 자동 배포 및 롤백 |
 
 ## 🛠️ 개발 환경
 
-- Java 21 (JDK)
+- Java 21 (OpenJDK 21 LTS)
 - Spring Boot 3.5.16, Spring MVC
 - Gradle 8.14.3 (Wrapper 포함)
-- 기본 패키지: `com.tomo`
+- Docker (로컬 MySQL·Redis·RabbitMQ 실행 및 Testcontainers 통합 테스트)
+- 기본 브랜치: `develop` / 기본 패키지: `com.tomo`
+- Spring Profile: `local`(`application-local.yaml`), `dev`(`application-dev.yaml`), `test`(`application-test.yaml`)
 
-`JAVA_HOME`을 JDK 21 경로로 설정하고, IntelliJ에서는 루트 `settings.gradle`을 열어 Gradle JVM을 Java 21로 지정합니다.
+`JAVA_HOME`을 JDK 21 경로로 설정하고, IntelliJ에서는 루트 `settings.gradle`을 열어 Project SDK와 Gradle JVM을 Java 21, Gradle Distribution을 Wrapper로 지정합니다.
 
 ## 📂 프로젝트 구조
 
 ```text
 backend/
-├── apps/api/         # 실행 클래스, 기본 설정, 서버 시작 테스트
-├── integrations/     # storage·redis·messaging 연동 라이브러리
-├── infra/            # docker·monitoring·gcp 배포 설정
+├── apps/api/         # API 서버 실행 모듈 (인증·유저·카테고리·To-do·집중·회고·통계·알림)
+├── integrations/     # storage(Cloudinary·GCS)·redis(Redis·Redisson)·messaging(RabbitMQ·FCM)
+├── infra/            # monitoring(Grafana Alloy·journald)·docker·gcp 배포·운영 설정
 ├── gradle/wrapper/   # Gradle Wrapper
-└── docs/             # 코드·명세·협업 규칙
+└── docs/             # 코드·명세·협업 규칙 및 로그 모니터링 가이드
 ```
 
-`apps:api`에서 사용하는 Java 라이브러리 모듈인 `integrations:storage`, `integrations:redis`, `integrations:messaging`에는 각각 GCS SDK, Spring Data Redis·Redisson, Spring AMQP 의존성이 준비되어 있으며 실제 클라이언트 구성과 연동 구현은 후속 작업으로 진행합니다.
+`apps:api`에서 사용하는 Java 라이브러리 모듈인 `integrations:storage`, `integrations:redis`, `integrations:messaging`은 각각 파일 저장(Cloudinary·GCS), Redis 캐시·Redisson 분산 락, RabbitMQ·Firebase Admin SDK 연동을 담당합니다.
 
-`infra`는 배포 설정을 관리하는 디렉터리로 Gradle 모듈에 포함하지 않으며, 배치 앱은 필요해지는 시점에 추가합니다.
+`infra`는 배포·모니터링 설정을 관리하는 디렉터리로 Gradle 모듈에 포함하지 않으며, 배치 앱은 필요해지는 시점에 추가합니다.
 
 Spring 라이브러리와 JUnit·Mockito·AssertJ·Testcontainers의 버전은 루트 `build.gradle`에서 Spring Boot BOM을 공통 적용해 관리하되, 각 모듈에 같은 BOM 선언을 반복하거나 품질 검사 도구의 의존성에 적용하지 않습니다.
 
-개별 버전을 지정하는 라이브러리는 JJWT 0.13.0, springdoc Scalar 2.9.1, Redisson 3.52.0, Google Cloud Storage 2.75.0입니다.
+개별 버전을 지정하는 주요 라이브러리는 JJWT 0.13.0, springdoc Scalar 2.9.1, Redisson 3.52.0, Cloudinary 2.6.0, Firebase Admin 9.12.0, TwelveMonkeys WebP 3.15.3, Google Cloud Storage 2.75.0, ArchUnit 1.5.0입니다.
 
 ## ▶️ 서버 실행과 패키징
 
 ### Windows (PowerShell)
 
 ```powershell
-# 서버 실행
+# 서버 실행 (local 프로필)
+$env:SPRING_PROFILES_ACTIVE="local"
 .\gradlew.bat :apps:api:bootRun
 
 # 실행 JAR 생성
@@ -174,33 +187,34 @@ Spring 라이브러리와 JUnit·Mockito·AssertJ·Testcontainers의 버전은 �
 ### macOS·Linux
 
 ```bash
-# 서버 실행
-sh gradlew :apps:api:bootRun
+# 서버 실행 (local 프로필)
+export SPRING_PROFILES_ACTIVE=local
+./gradlew :apps:api:bootRun
 
 # 실행 JAR 생성
-sh gradlew :apps:api:bootJar
+./gradlew :apps:api:bootJar
 ```
 
-서버는 기본 포트 `8080`에서 실행되며 `SERVER_PORT` 환경변수로 포트를 변경할 수 있고, 실행 JAR은 `apps/api/build/libs/`에 생성됩니다.
+서버는 기본 포트 `8080`에서 실행되며 `SERVER_PORT` 환경변수로 포트를 변경할 수 있고, 실행 JAR은 `apps/api/build/libs/tomo-service.jar`에 생성됩니다.
 
 ### 실행 전 준비
 
-MySQL을 준비한 뒤 `application.yaml`에서 참조하는 환경변수를 실행 환경에 등록하되, 접속값과 비밀값은 저장소에 올리지 않습니다.
+Docker 등으로 로컬 MySQL(`8.4.6`)·Redis(`7.4`)·RabbitMQ(`3.13`)를 실행한 뒤 `application-local.yaml`에서 참조하는 환경변수(`DB_*`, `REDIS_*`, `RABBITMQ_*`, `OPENAPI_ENABLED`, `MANAGEMENT_ENDPOINTS`, `CORS_ALLOWED_ORIGINS` 및 기능 검증 시 `GOOGLE_*`, `KAKAO_*`, `CLOUDINARY_*`, `FIREBASE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS`)를 실행 환경에 등록하되, 접속값과 비밀값은 저장소에 올리지 않습니다.
 
 ### 테스트 환경
 
-테스트는 `application-test.yaml`과 `test` 프로필을 사용하며, Docker 엔진을 실행해 두면 Testcontainers가 테스트용 MySQL을 자동 생성하고 정리합니다.
+테스트는 `application-test.yaml`과 `test` 프로필을 사용하며, Docker 엔진을 실행해 두면 Testcontainers가 테스트용 MySQL `8.4.6`(`tomo_test`)을 자동 생성하고 정리합니다.
 
 커밋 전 자동 검사에도 Docker가 필요하며 첫 실행 시 이미지를 다운로드할 수 있습니다.
 
 ### API 문서와 상태 확인
 
-- API 문서: `OPENAPI_ENABLED`로 활성화 여부 지정. OpenAPI는 `/v3/api-docs`, Scalar는 `/scalar`에서 제공
-- 상태 확인: `MANAGEMENT_ENDPOINTS`로 노출 대상 지정. 예: `health` 또는 `health,prometheus`
+- API 문서: `OPENAPI_ENABLED=true`로 활성화하며 OpenAPI는 `/v3/api-docs`, Scalar는 `/scalar`에서 제공 (로컬: `http://localhost:8080/scalar`)
+- 상태 확인: `MANAGEMENT_ENDPOINTS`로 노출 대상 지정 (예: `health` 또는 `health,prometheus`, 로컬: `http://localhost:8080/actuator/health`)
 
 Scalar와 OpenAPI 문서의 GET 요청은 인증 없이 접근할 수 있으며, 그 외 엔드포인트는 Spring Security의 접근 정책을 따릅니다.
 
-Scalar 화면의 라이트 모드 Latte·다크 모드 Mocha 테마는 `ScalarConfig`와 `scalar/catppuccin.css`에서 관리합니다.
+Scalar 화면의 제목(`TOMO API`), 라이트 모드 Latte·다크 모드 Mocha 테마 및 파비콘은 `ScalarConfig`, `scalar/catppuccin.css`, `scalar/favicon.png`에서 관리합니다.
 
 ## ✅ 커밋 전 자동 검사
 
@@ -220,13 +234,13 @@ sh gradlew installGitHooks
 
 설치 후에는 `git commit` 전에 `.githooks/pre-commit`이 전체 Java 모듈의 `check`를 자동 실행하며, 테스트·ArchUnit·Spotless·SpotBugs·Checkstyle 중 하나라도 실패하면 커밋을 중단합니다.
 
-Checkstyle은 테스트의 Javadoc을 검사하지 않으며 JaCoCo 계측과 보고서 생성은 기본적으로 비활성화되어 있습니다.
+Checkstyle은 테스트의 Javadoc을 검사하지 않으며 로컬 기본 실행에서는 JaCoCo 계측과 보고서 생성이 비활성화되어 있습니다.
 
 설치 명령은 해당 클론의 `core.hooksPath`를 `.githooks`로 설정하고 Gradle JVM 경로를 `tomo.hookJavaHome`에 저장하므로, IDE에서도 같은 JVM으로 검사할 수 있으며 JDK 경로가 바뀌면 설치 명령을 다시 실행합니다.
 
 검사는 현재 작업 트리 전체를 대상으로 하므로, 부분 스테이징한 파일은 커밋할 내용과 작업 트리의 차이를 함께 확인합니다.
 
-로컬 훅은 `--no-verify`로 건너뛸 수 있으며 CI 검증은 아직 연결하지 않은 상태입니다.
+로컬 훅은 `--no-verify`로 건너뛸 수 있으나, PR 및 브랜치 Push 시 GitHub Actions CI에서 전체 품질 검사와 커버리지 검증이 다시 실행됩니다.
 
 ## 🔍 수동 검사 및 포맷 수정
 
@@ -237,6 +251,9 @@ Checkstyle은 테스트의 Javadoc을 검사하지 않으며 JaCoCo 계측과 �
 ```powershell
 # 전체 검사
 .\gradlew.bat check
+
+# 커버리지 포함 전체 검사 (라인 80% · 분기 55%)
+.\gradlew.bat -Pcoverage=true check jacocoTestReport
 
 # Java 포맷 자동 수정
 .\gradlew.bat spotlessApply
@@ -249,13 +266,16 @@ Checkstyle은 테스트의 Javadoc을 검사하지 않으며 JaCoCo 계측과 �
 
 ```bash
 # 전체 검사
-sh gradlew check
+./gradlew check
+
+# 커버리지 포함 전체 검사 (라인 80% · 분기 55%)
+./gradlew -Pcoverage=true check jacocoTestReport
 
 # Java 포맷 자동 수정
-sh gradlew spotlessApply
+./gradlew spotlessApply
 
 # 아키텍처 테스트만 실행
-sh gradlew :apps:api:test --tests 'com.tomo.architecture.ArchitectureTest'
+./gradlew :apps:api:test --tests 'com.tomo.architecture.ArchitectureTest'
 ```
 
 포맷 오류는 `spotlessApply`로 수정한 뒤 변경 파일을 다시 스테이징해 커밋하고, 다른 검사에서 실패하면 오류 메시지와 아래 보고서를 확인해 수정합니다.
@@ -269,8 +289,9 @@ sh gradlew :apps:api:test --tests 'com.tomo.architecture.ArchitectureTest'
 | 테스트·ArchUnit | `build/reports/tests/test/index.html` |
 | Checkstyle | `build/reports/checkstyle/main.html`, `test.html` |
 | SpotBugs | `build/reports/spotbugs/main.html`, `test.html` |
+| JaCoCo | `build/reports/jacoco/test/html/index.html` |
 
-JaCoCo는 추후 CI에서 `gradlew -Pcoverage=true check jacocoTestReport`로 별도 실행할 수 있도록 준비되어 있으며, 활성화하면 `build/reports/jacoco/test/html/index.html`에 보고서를 생성하되 최소 커버리지 기준은 아직 적용하지 않습니다.
+CI에서는 `-Pcoverage=true check jacocoTestReport`로 전체 모듈 합산 코드 줄(LINE) 커버리지 80% 이상, 조건 분기(BRANCH) 커버리지 55% 이상을 검증합니다.
 
 ## 📦 제공 항목
 
@@ -278,17 +299,18 @@ JaCoCo는 추후 CI에서 `gradlew -Pcoverage=true check jacocoTestReport`로 �
 - Pull Request Template
 - GitHub Label 초기화 스크립트
 - Commit & Branch Convention
-- GitHub Workflow
+- GitHub Workflow (CI · Dev CD · Coverage Comment)
 
 ## 🤝 Conventions
 
-프로젝트에서 사용하는 협업 정책은 `docs/`에서 확인할 수 있습니다.
+프로젝트에서 사용하는 협업 정책과 가이드는 `docs/`에서 확인할 수 있습니다.
 
 - [Convention](docs/CONVENTION.md)
 - [Workflow](docs/WORKFLOW.md)
 - [Labels](docs/LABELS.md)
 - [코드 규칙](docs/code-rules/README.md)
 - [명세 원본 규칙](docs/code-rules/specification.md)
+- [로그 모니터링 가이드](docs/monitoring-logs.md)
 
 템플릿으로 새 저장소를 생성한 뒤 Label은 별도로 초기화해야 합니다.
 
@@ -309,6 +331,8 @@ Windows PowerShell에서는 다음 스크립트를 사용할 수 있습니다.
 - [Spring Data JPA 공식 문서](https://docs.spring.io/spring-data/jpa/reference/)
 - [Flyway 공식 문서](https://documentation.red-gate.com/flyway)
 - [Scalar Spring Boot 문서](https://scalar.com/docs-for/spring-boot)
+- [Cloudinary 공식 문서](https://cloudinary.com/documentation)
+- [Firebase Cloud Messaging 문서](https://firebase.google.com/docs/cloud-messaging)
 - [Google Cloud 공식 문서](https://cloud.google.com/docs)
 - [Prometheus 공식 문서](https://prometheus.io/docs/introduction/overview/)
 - [Grafana 공식 문서](https://grafana.com/docs/grafana/latest/)
@@ -317,38 +341,27 @@ Windows PowerShell에서는 다음 스크립트를 사용할 수 있습니다.
 
 <table align="center">
   <tr>
-    <td align="center" width="280">
+    <td align="center" width="320">
       <a href="https://github.com/WhiteBin-bin">
         <img src="https://github.com/WhiteBin-bin.png" width="120" height="120" alt="백현빈"/>
         <br/>
         <b>백현빈</b>
       </a>
       <br/><br/>
-      DB 마이그레이션 · 배포<br/>
-      Grafana · Prometheus 설정<br/>
-      카테고리 기능 개발
+      DB 마이그레이션 · 배포 · 모니터링<br/>
+      카테고리 · To-do 기능 개발<br/>
+      집중 세션 · 집중 회고 기능 개발
     </td>
-    <td align="center" width="280">
-      <a href="https://github.com/KJK1023">
-        <img src="https://github.com/KJK1023.png" width="120" height="120" alt="김재균"/>
-        <br/>
-        <b>김재균</b>
-      </a>
-      <br/><br/>
-      To-do 기능 개발<br/>
-      집중 세션 기능 개발<br/>
-      집중 회고 기능 개발
-    </td>
-    <td align="center" width="280">
+    <td align="center" width="320">
       <a href="https://github.com/seul15">
         <img src="https://github.com/seul15.png" width="120" height="120" alt="이슬"/>
         <br/>
         <b>이슬</b>
       </a>
       <br/><br/>
-      기간별 집중 통계 기능 개발<br/>
-      알림 기능 개발<br/>
-      유저 기능 개발
+      인증 · 유저 기능 개발<br/>
+      알림 · FCM 웹 푸시 기능 개발<br/>
+      기간별 집중 통계 기능 개발
     </td>
   </tr>
 </table>
