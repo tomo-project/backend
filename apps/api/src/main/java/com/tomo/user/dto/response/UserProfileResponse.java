@@ -19,13 +19,21 @@ public record UserProfileResponse(
     @Schema(description = "사용자 닉네임", example = "집중토모", requiredMode = Schema.RequiredMode.REQUIRED)
         String nickname,
     @Schema(
-            description = "DB에 저장된 프로필 이미지 URL. 등록된 이미지가 없으면 null",
+            description =
+                """
+                DB에 저장된 프로필 이미지 URL
+                - 등록된 이미지가 없으면 `null`
+                """,
             example = "https://cdn.example.com/profile/user01.png",
             nullable = true,
             requiredMode = Schema.RequiredMode.REQUIRED)
         String profileImageUrl,
     @Schema(
-            description = "소셜 계정에 저장된 이메일. 저장된 값이 없으면 null",
+            description =
+                """
+                소셜 계정에 저장된 이메일
+                - 저장된 값이 없으면 `null`
+                """,
             example = "test@google.com",
             nullable = true,
             requiredMode = Schema.RequiredMode.REQUIRED)
@@ -47,7 +55,11 @@ public record UserProfileResponse(
             requiredMode = Schema.RequiredMode.REQUIRED)
         boolean pushEnabled,
     @Schema(
-            description = "현재 로그인 세션의 등록 버전. 변경 이력이 없으면 null",
+            description =
+                """
+                현재 로그인 세션의 등록 버전
+                - 변경 이력이 없으면 `null`
+                """,
             nullable = true,
             example = "2026-12-05T14:30:00.000001Z",
             requiredMode = Schema.RequiredMode.REQUIRED)

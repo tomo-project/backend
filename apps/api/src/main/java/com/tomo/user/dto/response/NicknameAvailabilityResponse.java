@@ -10,7 +10,12 @@ import io.swagger.v3.oas.annotations.media.Schema;
 @Schema(description = "닉네임 중복 확인 결과")
 public record NicknameAvailabilityResponse(
     @Schema(
-            description = "현재 사용 가능하면 true, 다른 사용자가 이미 사용 중이면 false. 실제 등록 성공을 보장하지 않습니다.",
+            description =
+                """
+                조회 시점의 닉네임 사용 가능 여부
+                - 사용 가능하면 `true`, 이미 사용 중이면 `false`
+                - 조회 결과만으로 최종 등록 성공을 보장하지 않음
+                """,
             example = "true",
             requiredMode = Schema.RequiredMode.REQUIRED)
         boolean isAvailable) {}

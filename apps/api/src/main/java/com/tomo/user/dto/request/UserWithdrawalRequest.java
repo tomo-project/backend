@@ -24,7 +24,11 @@ public record UserWithdrawalRequest(
             accessMode = Schema.AccessMode.WRITE_ONLY)
         String authorizationCode,
     @Schema(
-            description = "Google PKCE(S256) 원본 검증값. Google은 필수이며 Kakao는 전달하지 않음",
+            description =
+                """
+                Google PKCE(S256) 원본 검증값
+                - Google 탈퇴 시 필수, Kakao 탈퇴 시 미전달
+                """,
             example = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             minLength = 43,
             maxLength = 128,

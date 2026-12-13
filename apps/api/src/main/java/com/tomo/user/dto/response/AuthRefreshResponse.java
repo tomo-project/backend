@@ -20,17 +20,29 @@ public record AuthRefreshResponse(
             requiredMode = Schema.RequiredMode.REQUIRED)
         String accessToken,
     @Schema(
-            description = "기존 Refresh Token을 교체하여 발급한 새 불투명 Refresh Token. 세션ID.난수 형식",
+            description =
+                """
+                기존 Refresh Token을 교체해 발급한 새 불투명 Refresh Token
+                - `{세션ID}.{난수}` 형식
+                """,
             example = "123.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             requiredMode = Schema.RequiredMode.REQUIRED)
         String refreshToken,
     @Schema(
-            description = "Access Token 유효기간(초). 기본값 3600초(1시간)",
+            description =
+                """
+                Access Token 유효기간(초)
+                - 기본값 3600초(1시간)
+                """,
             example = "3600",
             requiredMode = Schema.RequiredMode.REQUIRED)
         long accessTokenExpiresIn,
     @Schema(
-            description = "Refresh Token 유효기간(초). 기본값 604800초(7일)",
+            description =
+                """
+                Refresh Token 유효기간(초)
+                - 기본값 604800초(7일)
+                """,
             example = "604800",
             requiredMode = Schema.RequiredMode.REQUIRED)
         long refreshTokenExpiresIn,

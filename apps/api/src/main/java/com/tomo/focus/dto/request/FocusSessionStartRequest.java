@@ -31,7 +31,12 @@ public record FocusSessionStartRequest(
         @NotNull
         @Positive
         Integer repeatCount,
-    @Schema(description = "연결할 To-do ID", example = "1") @Positive Long todoId) {
+    @Schema(
+            description = "연결할 To-do ID",
+            example = "1",
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        @Positive
+        Long todoId) {
 
   /**
    * 요청 DTO를 집중 세션 시작 Command로 변환한다.

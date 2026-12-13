@@ -17,7 +17,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 
 /** 기간별 집중 통계 API 명세 */
-@Tag(name = "Focus Statistics", description = "일·주·월별 확정 순공시간 통계")
+@Tag(name = "Focus Statistics", description = "기간별 집중 통계 조회 API")
 public interface FocusStatisticsApiDocs {
   /**
    * 인증된 사용자 본인의 기간별 집중 통계를 조회한다.
@@ -32,52 +32,47 @@ public interface FocusStatisticsApiDocs {
       summary = "기간별 집중 통계 조회",
       description =
           """
-          ### 요청 방법
-          - `GET /api/v1/statistics/focus`, `Authorization: Bearer {accessToken}` 인증이 필요합니다.
-          - 사용자 ID는 인증 정보에서 결정합니다. Path Parameter와 Request Body는 없습니다.
-          - `period`는 필수이며 대문자 `DAY`, `WEEK`, `MONTH` 중 하나입니다.
-          - `date`는 조회 기간에 포함되는 기준일이며, 정확히 `yyyy-MM-dd` 형식의 실제 존재하는 날짜여야 합니다.
-          - 날짜를 생략하면 요청 시점의 `Asia/Seoul` 오늘을 사용합니다. 빈 값은 생략으로 처리하지 않습니다.
-          - `period`·`date`의 빈 값, 공백, 중복 전달(같은 값 포함), 배열형 이름(`period[]`, `date[]`), 잘못된 대소문자·형식은 400입니다.
-          - 조회 기간과 직전 기간을 한국 시간으로 정한 뒤, UTC 조회 경계가 저장 가능한 연도 1000~9999 범위에 포함되는지 검증합니다. 이 범위를 벗어나는 요청도 400입니다.
+          Access Token으로 인증된 사용자의 일·주·월별 확정 순공시간 통계와 이전 기간 비교, 시간·일자별 그래프 데이터를 조회합니다.
 
-          ### 기간과 집계 대상
-          - `DAY`는 기준일 00:00부터 다음 날 00:00 직전, `WEEK`는 기준일이 속한 월요일부터 일요일, `MONTH`는 해당 월의 1일부터 말일까지입니다.
-          - `range.startDate`와 `range.endDate`는 모두 포함되는 한국 날짜입니다. UTC로 저장된 원본을 한국 날짜 경계로 집계합니다.
-          - 본인의 `COMPLETED`·`STOPPED` 세션에서 종료 시각이 확정된 `FOCUS` 구간만 포함합니다. 진행 중인 세션, 미종료 구간, 휴식과 일시정지는 제외합니다.
-          - 세션이 시작된 날짜와 무관하게 실제 집중 시간 중 선택 기간에 해당하는 부분만 집계합니다. 자정·시간·월 경계를 넘는 집중 구간도 각 구간에 나누어 포함합니다.
-          - 원본 집중 구간마다 완성된 정수 초를 계산합니다. 1초 미만의 원본 구간은 0초이며, 여러 원본의 소수 초를 합쳐 추가하지 않습니다.
-          - 구간을 나눌 때는 원본 시작부터 각 경계까지의 정수 초 차이를 사용해 원본 전체의 초가 경계에서 중복되거나 유실되지 않게 배분합니다.
+          ### 요청 조건
+          - `GET /api/v1/statistics/focus` 엔드포인트이며 `Authorization: Bearer {accessToken}` 인증이 필요합니다.
+          - 사용자 ID는 인증 정보에서 결정하며 Path Parameter와 Request Body는 없습니다.
+          - `period`는 필수 Query Parameter이며 대문자 `DAY`, `WEEK`, `MONTH` 중 하나를 전달해야 합니다.
+          - `date`는 조회 기간에 포함되는 기준일로 정확히 `yyyy-MM-dd` 형식의 실제 존재하는 날짜여야 하며, 생략하면 요청 시점의 `Asia/Seoul` 오늘을 사용하고 빈 값은 생략으로 처리하지 않습니다.
+          - `period`·`date`의 빈 값, 공백, 중복 전달(같은 값 포함), 배열형 이름(`period[]`, `date[]`), 잘못된 대소문자·형식은 `400 INVALID_REQUEST`로 거부합니다.
+          - 조회 기간과 직전 기간을 한국 시간으로 정한 뒤 UTC 조회 경계가 저장 가능한 연도 `1000~9999` 범위에 포함되는지 검증하며, 이 범위를 벗어나는 요청도 `400 INVALID_REQUEST`로 거부합니다.
 
-          ### 요약과 비교
-          - `summary.focusSeconds`는 선택 기간의 순공시간이며, 그래프의 모든 `focusSeconds` 합계와 같습니다.
-          - `dailyAverageSeconds`는 `WEEK`에서 7, `MONTH`에서 해당 월의 전체 날짜 수로 나눈 정수 초입니다. 미기록 날짜와 아직 지나지 않은 날짜도 분모에 포함하며 소수점 이하는 버립니다.
-          - `DAY`에는 `dailyAverageSeconds` 필드 자체가 없습니다. null이나 0으로 대신 반환하지 않습니다.
-          - `previousFocusSeconds`는 직전 일·주·월 전체의 순공시간입니다. 월 비교는 각 달의 실제 날짜 수를 사용합니다.
+          ### 처리 기준
+          - `DAY`는 기준일 00:00부터 다음 날 00:00 직전, `WEEK`는 기준일이 속한 월요일부터 일요일, `MONTH`는 해당 월의 1일부터 말일까지를 조회 기간으로 삼습니다.
+          - `range.startDate`와 `range.endDate`는 모두 포함되는 한국 날짜이며 UTC로 저장된 원본을 한국 날짜 경계로 집계합니다.
+          - 본인의 `COMPLETED`·`STOPPED` 세션에서 종료 시각이 확정된 `FOCUS` 구간만 포함하며 진행 중인 세션, 미종료 구간, 휴식과 일시정지는 제외합니다.
+          - 세션이 시작된 날짜와 무관하게 실제 집중 시간 중 선택 기간에 해당하는 부분만 집계하며 자정·시간·월 경계를 넘는 집중 구간도 각 구간에 나누어 포함합니다.
+          - 원본 집중 구간마다 완성된 정수 초를 계산해 1초 미만의 원본 구간은 0초로 처리하고 여러 원본의 소수 초를 합쳐 추가하지 않으며, 구간 분할 시 원본 시작부터 각 경계까지의 정수 초 차이를 사용해 경계에서 초가 중복되거나 유실되지 않게 배분합니다.
+          - `dailyAverageSeconds`는 `WEEK`에서 7, `MONTH`에서 해당 월의 전체 날짜 수로 나눈 정수 초이며 미기록 날짜와 아직 지나지 않은 날짜도 분모에 포함하고 소수점 이하는 버립니다.
+          - `previousFocusSeconds`는 직전 일·주·월 전체의 순공시간이며 월 비교에는 각 달의 실제 날짜 수를 사용합니다.
+          - `cumulativeFocusSeconds`는 선택 기간 종료 시점까지의 확정 순공시간으로 선택 기간의 집중 시간도 포함합니다.
+          - 과거 한국 표준시·서머타임 변경일에도 00~23 구간은 유지하면서 실제 시간대 경계를 반영하며, 존재하지 않는 시간 구간은 0초로 두고 반복된 시간은 같은 한국 시각 구간에 합산합니다.
+
+          ### 응답 및 프론트 연동
+          - `summary.focusSeconds`는 선택 기간의 순공시간이며 그래프의 모든 `focusSeconds` 합계와 같습니다.
+          - `DAY`에는 `dailyAverageSeconds` 필드 자체가 생략되며 `null`이나 `0`으로 대신 반환하지 않습니다.
           - `differenceSeconds`는 현재 합계에서 직전 합계를 뺀 값이며 음수일 수 있습니다.
-          - `cumulativeFocusSeconds`는 선택 기간 종료 시점까지의 확정 순공시간으로, 선택 기간의 집중 시간도 포함합니다.
-          - 선택 기간의 집계 결과가 0초이면 `200 OK`와 `hasRecords: false`입니다. 이전 기간이나 누적 합계는 과거 기록에 따라 0보다 클 수 있습니다.
+          - 선택 기간의 집계 결과가 0초이면 `200 OK`와 `hasRecords: false`를 반환하며 이전 기간이나 누적 합계는 과거 기록에 따라 0보다 클 수 있습니다.
+          - `DAY`는 `HOUR` 단위 24개, `WEEK`는 `DAY` 단위 월~일 7개, `MONTH`는 `DAY` 단위 28~31개 구간을 시간·날짜 오름차순으로 반환하며 미기록 구간도 생략하지 않고 0초로 채워 빈 통계에서도 구간 개수가 동일합니다.
+          - 시간별 `key`는 오프셋 없는 한국 로컬 ISO 8601 시각(예: `2026-10-13T09:00:00`), 날짜별 `key`는 `yyyy-MM-dd`이며 `label`은 일간 `00`~`23`, 주간 `월`~`일`, 월간 `1`~`31`의 일자 문자열입니다.
+          - `isCurrent`는 조회 기준일이 아닌 실제 현재 한국 날짜 또는 시간 구간을 표시하며 현재가 포함되지 않는 과거·미래 기간은 모두 `false`입니다.
+          - 서버 내부 쿼리나 예외 메시지는 응답에 포함하지 않습니다.
 
-          ### 그래프
-          - `DAY`는 `HOUR` 단위 24개, `WEEK`는 `DAY` 단위 월~일 7개, `MONTH`는 `DAY` 단위 28~31개 구간을 시간·날짜 오름차순으로 반환합니다.
-          - 미기록 구간도 생략하지 않고 0초로 반환합니다. 빈 통계에서도 구간 개수는 동일합니다.
-          - 시간별 `key`는 오프셋 없는 한국 로컬 ISO 8601 시각(예: `2026-10-13T09:00:00`), 날짜별 `key`는 `yyyy-MM-dd`입니다.
-          - `label`은 일간 `00`~`23`, 주간 `월`~`일`, 월간 `1`~`31`의 일자 문자열입니다.
-          - `isCurrent`는 조회 기준일이 아닌 실제 현재 한국 날짜 또는 시간 구간을 표시합니다. 현재가 포함되지 않는 과거·미래 기간은 모두 false입니다.
-          - 과거 한국 표준시·서머타임 변경일에도 00~23 구간은 유지하며, 실제 시간대 경계를 반영합니다. 존재하지 않는 시간 구간은 0초, 반복된 시간은 같은 한국 시각 구간에 합산합니다.
-
-          ### 오류 응답
+          ### 오류 코드
           - `400 INVALID_REQUEST`: `period` 누락·허용되지 않은 값, `date` 형식·유효성 오류, 빈 값·배열형·중복 파라미터 또는 지원하지 않는 조회 기간
           - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
           - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
-
-          서버 내부 쿼리나 예외 메시지는 응답에 포함하지 않습니다.
           """,
       security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
   @ApiResponses({
     @ApiResponse(
         responseCode = "200",
-        description = "조회 성공. 기록이 없어도 0으로 채운 그래프와 hasRecords=false를 반환",
+        description = "조회 성공 (기록이 없어도 0으로 채운 그래프와 hasRecords=false 반환)",
         useReturnTypeSchema = true,
         content =
             @Content(
@@ -136,7 +131,7 @@ public interface FocusStatisticsApiDocs {
                                 }
                               },
                               "meta": {
-                                "requestId": "example-request-id",
+                                "requestId": "req_01J9ABCDEF",
                                 "timestamp": "2026-10-13T06:10:00Z"
                               }
                             }
@@ -178,7 +173,7 @@ public interface FocusStatisticsApiDocs {
                                 }
                               },
                               "meta": {
-                                "requestId": "example-request-id",
+                                "requestId": "req_01J9ABCDEF",
                                 "timestamp": "2026-10-13T06:10:00Z"
                               }
                             }
@@ -242,7 +237,7 @@ public interface FocusStatisticsApiDocs {
                                 }
                               },
                               "meta": {
-                                "requestId": "example-request-id",
+                                "requestId": "req_01J9ABCDEF",
                                 "timestamp": "2026-10-13T06:10:00Z"
                               }
                             }
@@ -284,7 +279,7 @@ public interface FocusStatisticsApiDocs {
                                 }
                               },
                               "meta": {
-                                "requestId": "example-request-id",
+                                "requestId": "req_01J9ABCDEF",
                                 "timestamp": "2026-10-13T06:10:00Z"
                               }
                             }
@@ -309,7 +304,7 @@ public interface FocusStatisticsApiDocs {
                                 "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
                               },
                               "meta": {
-                                "requestId": "example-request-id",
+                                "requestId": "req_01J9ABCDEF",
                                 "timestamp": "2026-10-13T06:10:00Z"
                               }
                             }
@@ -333,7 +328,7 @@ public interface FocusStatisticsApiDocs {
                                 "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
                               },
                               "meta": {
-                                "requestId": "example-request-id",
+                                "requestId": "req_01J9ABCDEF",
                                 "timestamp": "2026-10-13T06:10:00Z"
                               }
                             }
@@ -357,7 +352,7 @@ public interface FocusStatisticsApiDocs {
                                 "message": "서버 처리 중 오류가 발생했습니다."
                               },
                               "meta": {
-                                "requestId": "example-request-id",
+                                "requestId": "req_01J9ABCDEF",
                                 "timestamp": "2026-10-13T06:10:00Z"
                               }
                             }
@@ -366,14 +361,22 @@ public interface FocusStatisticsApiDocs {
   CommonResponse<FocusStatisticsResponse> getFocusStatistics(
       @Parameter(hidden = true) String userId,
       @Parameter(
-              description = "필수 조회 단위. 대문자 DAY·WEEK·MONTH만 허용하며 빈 값·배열형·중복 값은 거부",
+              description =
+                  """
+                  필수 조회 단위
+                  - 대문자 `DAY`·`WEEK`·`MONTH`만 허용하며 빈 값·배열형·중복 값은 거부
+                  """,
               required = true,
               example = "WEEK",
               schema = @Schema(allowableValues = {"DAY", "WEEK", "MONTH"}))
           String period,
       @Parameter(
               description =
-                  "조회 기간에 포함되는 기준일. 미전달 시 Asia/Seoul 오늘. yyyy-MM-dd의 실제 존재하는 날짜이며, 이전·현재 기간의 UTC 경계가 저장 가능한 연도 범위여야 함",
+                  """
+                  조회 기간에 포함되는 기준일
+                  - 미전달 시 `Asia/Seoul` 오늘 사용
+                  - `yyyy-MM-dd`의 실제 존재하는 날짜이며 이전·현재 기간의 UTC 경계가 저장 가능한 연도 범위여야 함
+                  """,
               example = "2026-10-13",
               schema =
                   @Schema(

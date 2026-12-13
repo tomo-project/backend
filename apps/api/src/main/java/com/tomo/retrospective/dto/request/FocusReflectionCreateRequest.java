@@ -32,12 +32,30 @@ public record FocusReflectionCreateRequest(
         Integer focusScore,
     @Schema(
             description =
-                "선택한 방해요소. SMARTPHONE_SNS(스마트폰·SNS), NOISE(주변 소음), FATIGUE(피로·졸림),"
-                    + " DISTRACTING_THOUGHTS(잡생각·걱정), OTHERS_INTERRUPTION(타인의 방해), OTHER(기타)",
-            example = "[\"SMARTPHONE_SNS\", \"FATIGUE\"]")
+                """
+                선택한 방해요소 목록
+                - `SMARTPHONE_SNS`: 스마트폰·SNS
+                - `NOISE`: 주변 소음
+                - `FATIGUE`: 피로·졸림
+                - `DISTRACTING_THOUGHTS`: 잡생각·걱정
+                - `OTHERS_INTERRUPTION`: 타인의 방해
+                - `OTHER`: 기타
+                """,
+            example = "[\"SMARTPHONE_SNS\", \"FATIGUE\"]",
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         List<@NotNull FocusDistractionCode> distractions,
-    @Schema(description = "기타 방해요소", example = "택배 도착", maxLength = 500) String otherDistraction,
-    @Schema(description = "한 줄 회고", example = "계획한 내용을 대부분 완료했다.", maxLength = 500) String note) {
+    @Schema(
+            description = "기타 방해요소",
+            example = "택배 도착",
+            maxLength = 500,
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        String otherDistraction,
+    @Schema(
+            description = "한 줄 회고",
+            example = "계획한 내용을 대부분 완료했다.",
+            maxLength = 500,
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        String note) {
 
   /**
    * 방해요소 목록을 방어 복사해 불변으로 유지한다.

@@ -23,19 +23,50 @@ import java.time.OffsetDateTime;
  */
 @Schema(description = "집중 세션 상태 변경 응답")
 public record FocusSessionStatusUpdateResponse(
-    @Schema(description = "집중 세션 ID", example = "session_01J9ABCDEF") String sessionId,
-    @Schema(description = "변경 전 상태", example = "FOCUSING") FocusSessionStatus previousStatus,
-    @Schema(description = "변경 후 상태", example = "PAUSED") FocusSessionStatus status,
-    @Schema(description = "요청 동작", example = "PAUSE") FocusSessionAction action,
-    @Schema(description = "상태 변경 시각", example = "2026-10-13T15:10:00Z") OffsetDateTime changedAt,
-    @Schema(description = "응답 시점의 서버 시각", example = "2026-10-13T15:10:00Z")
+    @Schema(
+            description = "집중 세션 ID",
+            example = "session_01J9ABCDEF",
+            requiredMode = Schema.RequiredMode.REQUIRED)
+        String sessionId,
+    @Schema(
+            description = "변경 전 상태",
+            example = "FOCUSING",
+            requiredMode = Schema.RequiredMode.REQUIRED)
+        FocusSessionStatus previousStatus,
+    @Schema(
+            description = "변경 후 상태",
+            example = "PAUSED",
+            requiredMode = Schema.RequiredMode.REQUIRED)
+        FocusSessionStatus status,
+    @Schema(description = "요청 동작", example = "PAUSE", requiredMode = Schema.RequiredMode.REQUIRED)
+        FocusSessionAction action,
+    @Schema(
+            description = "상태 변경 시각",
+            example = "2026-10-13T15:10:00Z",
+            requiredMode = Schema.RequiredMode.REQUIRED)
+        OffsetDateTime changedAt,
+    @Schema(
+            description = "응답 시점의 서버 시각",
+            example = "2026-10-13T15:10:00Z",
+            requiredMode = Schema.RequiredMode.REQUIRED)
         OffsetDateTime serverTime,
-    @Schema(description = "현재 회차", example = "2") int currentCycle,
-    @Schema(description = "전체 회차", example = "3") int totalCycles,
-    @Schema(description = "미완료 회차 수", example = "2") int remainingCycles,
-    @Schema(description = "현재 단계 잔여 초", example = "900", nullable = true)
+    @Schema(description = "현재 회차", example = "2", requiredMode = Schema.RequiredMode.REQUIRED)
+        int currentCycle,
+    @Schema(description = "전체 회차", example = "3", requiredMode = Schema.RequiredMode.REQUIRED)
+        int totalCycles,
+    @Schema(description = "미완료 회차 수", example = "2", requiredMode = Schema.RequiredMode.REQUIRED)
+        int remainingCycles,
+    @Schema(
+            description = "현재 단계 잔여 초",
+            example = "900",
+            nullable = true,
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         Integer phaseRemainingSeconds,
-    @Schema(description = "현재 단계 종료 예정 시각", example = "2026-10-13T15:25:00Z", nullable = true)
+    @Schema(
+            description = "현재 단계 종료 예정 시각",
+            example = "2026-10-13T15:25:00Z",
+            nullable = true,
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         OffsetDateTime phaseEndsAt) {
 
   /**

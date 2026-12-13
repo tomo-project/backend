@@ -14,11 +14,32 @@ import java.io.IOException;
  * @param notificationEnabled To-do 알림 수신 여부. 생략하면 null
  * @param pushEnabled 브라우저 푸시 수신 여부. 생략하면 null
  */
-@Schema(description = "알림 수신 설정 변경 요청. 두 필드 중 하나 이상 필수")
+@Schema(
+    description =
+        """
+        알림 수신 설정 변경 요청
+        - `notificationEnabled`와 `pushEnabled` 중 하나 이상 필수
+        """)
 @JsonDeserialize(using = NotificationSettingsUpdateRequest.Deserializer.class)
 public record NotificationSettingsUpdateRequest(
-    @Schema(description = "To-do 알림 수신 여부. 생략하면 유지", example = "true") Boolean notificationEnabled,
-    @Schema(description = "계정의 브라우저 푸시 수신 여부. 생략하면 유지", example = "false") Boolean pushEnabled) {
+    @Schema(
+            description =
+                """
+                To-do 알림 수신 여부
+                - 생략하면 기존 값 유지
+                """,
+            example = "true",
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        Boolean notificationEnabled,
+    @Schema(
+            description =
+                """
+                계정의 브라우저 푸시 수신 여부
+                - 생략하면 기존 값 유지
+                """,
+            example = "false",
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        Boolean pushEnabled) {
   /** 문자열·숫자 Boolean 변환 및 중복·미지원 필드 입력을 차단한다. */
   static final class Deserializer extends StdDeserializer<NotificationSettingsUpdateRequest> {
     private static final long serialVersionUID = 1L;

@@ -39,55 +39,29 @@ public interface AuthApiDocs {
           """
                   닉네임의 형식과 금칙어를 검증하고, 다른 회원이 사용 중인지 조회합니다.
 
-                  ### 요청 방법
+                  ### 요청 조건
                   - `GET /api/v1/auth/nickname?nickname=집중토모`
                   - `Authorization: Bearer {signupToken}` 또는 `Authorization: Bearer {accessToken}`을 전달합니다.
-                  - Query Parameter `nickname`은 필수입니다.
-                  - Path Parameter와 Request Body는 없습니다.
+                  - Query Parameter `nickname`은 필수이며 Path Parameter와 Request Body는 없습니다.
+                  - `nickname`을 생략하거나 빈 문자열로 전달하면 `400 INVALID_NICKNAME`을 반환합니다.
+                  - 닉네임은 Unicode NFC 정규화를 적용하고 완성형 한글·영문 대소문자·숫자로 구성된 2~12자만 허용하며 공백·기호·이모지 및 길이 조건 위반은 허용하지 않습니다.
+                  - 서비스 정책 1.0.2 §13과 서버 금칙어(EXACT/CONTAINS) 규칙을 적용하며 형식이나 금칙어 정책 위반 시 `400 INVALID_NICKNAME`을 반환합니다.
 
-                  ### 인증 및 계정 상태 검증
-                  - Signup Token: 서명·토큰 종류·만료 여부와 사용자의 `PENDING` 상태를 검증합니다.
-                  - Access Token: 서명·만료 여부뿐 아니라 ACTIVE 계정 및 로그인 세션의 유효성도 검증합니다.
-                  - 인증 정보가 없거나 유효하지 않으면 `401 INVALID_SIGNUP_TOKEN` 또는 `INVALID_ACCESS_TOKEN`을 반환합니다.
+                  ### 처리 기준
+                  - Signup Token은 서명·전용 토큰 종류·만료 여부와 사용자의 `PENDING` 상태를 검증하며 `PENDING` 계정만 사용할 수 있습니다.
+                  - Access Token은 서명·전용 토큰 종류·만료 여부뿐 아니라 `ACTIVE` 계정과 유효한 로그인 세션도 검증합니다.
+                  - 인증 정보가 없거나 유효하지 않으면 `401 INVALID_SIGNUP_TOKEN` 또는 `401 INVALID_ACCESS_TOKEN`을 반환하며, 토큰 종류를 식별할 수 없는 잘못된 요청은 `INVALID_SIGNUP_TOKEN`으로 처리합니다.
                   - 현재 인증된 사용자 이외의 계정을 지정해 중복 확인할 수 없습니다.
+                  - 영문 대소문자를 구분하지 않고 다른 사용자의 닉네임과 비교하며 탈퇴(`DELETE`) 처리된 계정과 본인의 현재 닉네임은 중복 판정에서 제외합니다.
+                  - 닉네임 사용 가능 조회는 닉네임을 예약하거나 등록을 보장하지 않으며, 실제 가입 및 프로필 수정 시 동일한 정책을 다시 검사하고 DB UNIQUE 제약으로 동시 중복을 방지합니다.
 
-                  ### 닉네임 입력 검증
-                  - Unicode NFC 정규화를 적용하고, 완성형 한글·영문 대소문자·숫자로 구성된 2~12자만 허용합니다.
-                  - 공백·기호·이모지 및 길이 조건 위반은 허용하지 않습니다.
-                  - 서비스 정책 1.0.2 §13과 서버 금칙어(EXACT/CONTAINS) 규칙을 적용합니다.
-                  - 형식이나 금칙어 정책 위반 시 `400 INVALID_NICKNAME`을 반환합니다.
+                  ### 응답 및 프론트 연동
+                  - HTTP 200 응답의 `data.isAvailable`은 조회 시점에 사용 가능하면 `true`, 형식 검증을 통과했지만 다른 계정이 이미 사용 중이면 `false`를 반환하며 `isAvailable=false`도 오류가 아닌 정상 응답입니다.
+                  - `meta.requestId`는 요청 추적 ID이고 `meta.timestamp`는 응답 생성 시각(ISO 8601)입니다.
+                  - 회원가입 중에는 소셜 로그인에서 발급받은 Signup Token을 사용하고, 가입 완료 상태에서는 Access Token을 사용합니다.
+                  - 사용자가 닉네임을 확정할 때는 반드시 가입·수정 API의 최종 저장 결과를 기준으로 처리하며, Token과 민감한 정보를 클라이언트 오류 로그에 기록하지 않습니다.
 
-                  ### 토큰 검증
-                  - Signup Token은 PENDING 계정만 사용할 수 있습니다.
-                  - Access Token은 ACTIVE 계정과 유효한 로그인 세션이 필요합니다.
-                  - 각 토큰의 서명·만료·전용 타입을 검증합니다.
-                  - 토큰 종류를 식별할 수 없는 잘못된 요청은 INVALID_SIGNUP_TOKEN으로 처리합니다.
-
-                  ### 닉네임 검증
-                  - nickname을 생략하거나 빈 문자열로 전달하면 INVALID_NICKNAME을 반환합니다.
-                  - 형식 검증을 통과했지만 이미 사용 중인 닉네임은 HTTP 200과 isAvailable=false를 반환합니다.
-
-                  ### 중복 판정 규칙
-                  - 영문 대소문자를 구분하지 않고 다른 사용자의 닉네임과 비교합니다.
-                  - 탈퇴(`DELETE`) 처리된 계정은 중복 판정에서 제외합니다.
-                  - 본인의 현재 닉네임은 중복으로 취급하지 않습니다.
-                  - 유효하지만 다른 계정이 사용 중인 닉네임이면 오류가 아닌 HTTP 200, `isAvailable=false`를 반환합니다.
-                  - 닉네임 사용 가능 조회는 닉네임을 예약하거나 등록을 보장하지 않습니다.
-                  - 실제 가입 및 프로필 수정 시 동일한 정책을 다시 검사하고 DB UNIQUE 제약으로 동시 중복을 방지합니다.
-
-                  ### 성공 응답
-                  - `data.isAvailable`: 조회 시점에 사용 가능하면 `true`, 이미 사용 중이면 `false`입니다.
-                  - `meta.requestId`: 요청 추적 ID입니다.
-                  - `meta.timestamp`: 응답 생성 시각(ISO 8601)입니다.
-                  - HTTP 200에서 `data.isAvailable=false`도 정상 응답입니다.
-
-                  ### 프론트 연동 시 주의사항
-                  - 회원가입 중에는 소셜 로그인에서 발급받은 Signup Token을 사용합니다.
-                  - 가입 완료 상태에서는 Access Token을 사용합니다.
-                  - 사용자가 닉네임을 확정할 때 반드시 가입·수정 API의 최종 저장 결과를 기준으로 처리합니다.
-                  - Token과 민감한 정보를 클라이언트 오류 로그에 기록하지 않습니다.
-
-                  ### 오류 응답
+                  ### 오류 코드
                   - `400 INVALID_NICKNAME`: 닉네임 형식·길이·허용 문자 또는 금칙어 정책 위반
                   - `401 INVALID_SIGNUP_TOKEN`: Signup Token 누락·형식 오류·만료·무효 또는 가입 대기 상태 아님
                   - `401 INVALID_ACCESS_TOKEN`: Access Token 무효 또는 로그인 세션·활성 계정 검증 실패
@@ -113,7 +87,7 @@ public interface AuthApiDocs {
                                                         "isAvailable": true
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-29T00:00:00Z"
                                                       }
                                                     }
@@ -128,7 +102,7 @@ public interface AuthApiDocs {
                                                         "isAvailable": false
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-29T00:00:00Z"
                                                       }
                                                     }
@@ -153,7 +127,7 @@ public interface AuthApiDocs {
                                                         "message": "닉네임이 형식 또는 유효성 검증 조건을 충족하지 않습니다."
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-29T00:00:00Z"
                                                       }
                                                     }
@@ -178,7 +152,7 @@ public interface AuthApiDocs {
                                                         "message": "signupToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-29T00:00:00Z"
                                                       }
                                                     }
@@ -194,7 +168,7 @@ public interface AuthApiDocs {
                                                         "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-29T00:00:00Z"
                                                       }
                                                     }
@@ -219,7 +193,7 @@ public interface AuthApiDocs {
                                                         "message": "서버 처리 중 오류가 발생했습니다."
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-29T00:00:00Z"
                                                       }
                                                     }
@@ -244,41 +218,24 @@ public interface AuthApiDocs {
           """
                   Refresh Token을 검증하여 새로운 Access Token과 Refresh Token을 발급합니다.
 
-                  ### 요청 방법
+                  ### 요청 조건
                   - `POST /api/v1/auth/refresh`
-                  - `Authorization: Bearer {refreshToken}` 헤더가 필요합니다.
-                  - Access Token 인증은 필요하지 않습니다.
-                  - Path, Query, Body 입력값은 없습니다.
-                  - Refresh Token은 쿠키가 아닌 Authorization 헤더로 전달합니다.
+                  - `Authorization: Bearer {refreshToken}` 헤더가 필요하며 Refresh Token은 쿠키가 아닌 Authorization 헤더로 전달합니다.
+                  - Access Token 인증과 Path, Query, Body 입력값은 필요하지 않습니다.
 
-                  ### 토큰 검증 및 재발급 규칙
-                  - Refresh Token의 형식과 로그인 세션 ID를 확인합니다.
-                  - DB 로그인 세션의 존재 여부와 만료 시각을 검증합니다.
-                  - Redis에 저장된 Refresh Token 상태를 검증합니다.
-                  - ACTIVE 상태의 회원만 재발급할 수 있습니다.
-                  - 성공하면 Access Token과 Refresh Token을 모두 새로 발급합니다.
-                  - 기존 Refresh Token은 교체되어 더 이상 사용할 수 없습니다.
-                  - 로그인 세션 만료 시각을 재발급 시점으로부터 7일 연장합니다.
-
-                  ### 토큰 만료기간
-                  - `accessTokenExpiresIn`: Access Token 유효기간(초). 기본값 3600초
-                  - `refreshTokenExpiresIn`: Refresh Token 유효기간(초). 기본값 604800초
-                  - 두 값은 고정 날짜가 아닌 유효기간을 초 단위로 나타냅니다.
-
-                  ### 동시 요청 및 토큰 재사용
-                  - 동일 세션의 재발급과 로그아웃 요청은 분산 락으로 직렬화합니다.
-                  - 분산 락을 5초 안에 획득하지 못하면 `409 SESSION_STATE_CONFLICT`를 반환합니다.
-                  - 직전 Refresh Token을 교체 후 10초 이내에 재사용하면 재발급만 거부합니다.
-                  - 교체 후 10초를 초과하여 직전 토큰을 재사용하면 로그인 세션을 무효화합니다.
+                  ### 처리 기준
+                  - Refresh Token의 형식과 로그인 세션 ID, DB 로그인 세션의 존재 여부와 만료 시각, Redis에 저장된 Refresh Token 상태를 검증합니다.
+                  - `ACTIVE` 상태의 회원만 재발급할 수 있으며 성공 시 Access Token과 Refresh Token을 모두 새로 발급하고 기존 Refresh Token을 교체해 재사용할 수 없게 하며 로그인 세션 만료 시각을 재발급 시점으로부터 7일 연장합니다.
+                  - 동일 세션의 재발급과 로그아웃 요청은 분산 락으로 직렬화하며 분산 락을 5초 안에 획득하지 못하면 `409 SESSION_STATE_CONFLICT`를 반환합니다.
+                  - 직전 Refresh Token을 교체 후 10초 이내에 재사용하면 재발급만 거부하고, 교체 후 10초를 초과하여 재사용하면 로그인 세션을 무효화합니다.
                   - 단, 요청 자체의 처리 지연 때문에 재사용으로 판정된 경우에는 세션 폐기를 보류합니다.
 
-                  ### 성공 응답 및 프론트 연동
-                  - HTTP 200 응답의 `data`에 새로운 `accessToken`, `refreshToken`이 포함됩니다.
-                  - 각 토큰의 만료기간과 `user.role`도 반환합니다.
-                  - 프론트에서는 성공 응답을 받은 후 기존 토큰 두 개를 모두 새 값으로 교체해야 합니다.
-                  - 이미 교체된 Refresh Token으로 재발급을 다시 요청하지 않도록 주의해야 합니다.
+                  ### 응답 및 프론트 연동
+                  - HTTP 200 응답의 `data`에 새로운 `accessToken`, `refreshToken`, 각 토큰의 유효기간과 `user.role`이 포함됩니다.
+                  - `accessTokenExpiresIn`(기본값 3600초)과 `refreshTokenExpiresIn`(기본값 604800초)은 고정 날짜가 아닌 초 단위 유효기간을 나타냅니다.
+                  - 프론트에서는 성공 응답을 받은 후 기존 토큰 두 개를 모두 새 값으로 교체해야 하며 이미 교체된 Refresh Token으로 재발급을 다시 요청하지 않도록 주의해야 합니다.
 
-                  ### 오류 응답
+                  ### 오류 코드
                   - `401 INVALID_REFRESH_TOKEN`: 토큰 누락, 형식 오류, 만료, 폐기 또는 교체된 토큰 사용
                   - `403 TOKEN_REFRESH_FORBIDDEN`: 비활성화된 회원
                   - `409 SESSION_STATE_CONFLICT`: 동일 세션의 요청 경합
@@ -309,7 +266,7 @@ public interface AuthApiDocs {
                                                 }
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-23T00:00:00Z"
                                               }
                                             }
@@ -333,7 +290,7 @@ public interface AuthApiDocs {
                                                 "message": "Refresh Token이 없거나 형식이 올바르지 않거나, 만료·폐기·교체되어 사용할 수 없습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-23T00:00:00Z"
                                               }
                                             }
@@ -357,7 +314,7 @@ public interface AuthApiDocs {
                                                 "message": "비활성화된 계정은 인증 토큰을 재발급할 수 없습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-23T00:00:00Z"
                                               }
                                             }
@@ -381,7 +338,7 @@ public interface AuthApiDocs {
                                               "message": "동일 세션의 로그아웃과 토큰 재발급이 동시에 처리되어 상태가 충돌했습니다."
                                             },
                                             "meta": {
-                                              "requestId": "example-request-id",
+                                              "requestId": "req_01J9ABCDEF",
                                               "timestamp": "2026-11-23T00:00:00Z"
                                             }
                                           }
@@ -405,7 +362,7 @@ public interface AuthApiDocs {
                                                 "message": "서버 처리 중 오류가 발생했습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-23T00:00:00Z"
                                               }
                                             }
@@ -429,27 +386,21 @@ public interface AuthApiDocs {
           """
                   Access Token으로 인증된 사용자의 현재 로그인 세션을 종료합니다.
 
-                  ### 요청 방법
+                  ### 요청 조건
                   - `POST /api/v1/auth/logout`
-                  - `Authorization: Bearer {accessToken}` 헤더가 필요합니다.
-                  - Refresh Token은 요청에 전달하지 않습니다.
+                  - `Authorization: Bearer {accessToken}` 헤더가 필요하며 Refresh Token은 요청에 전달하지 않습니다.
                   - Path, Query, Body 입력값은 없습니다.
 
-                  ### 처리 규칙
-                  - Access Token과 연결된 DB 로그인 세션을 확인합니다.
-                  - 요청한 사용자가 해당 로그인 세션의 소유자인지 검증합니다.
-                  - DB 로그인 세션을 삭제한 후 Redis의 Refresh Token을 폐기합니다.
-                  - Redis 토큰 폐기는 DB 세션 삭제 트랜잭션이 커밋된 뒤 수행합니다.
-                  - Redis 폐기에 실패하더라도 DB 세션 삭제가 완료되면 로그아웃은 성공 처리합니다.
+                  ### 처리 기준
+                  - Access Token과 연결된 DB 로그인 세션과 요청자의 세션 소유권을 검증합니다.
+                  - DB 로그인 세션을 삭제한 뒤 트랜잭션이 커밋되면 Redis의 Refresh Token을 폐기하며, Redis 폐기에 실패하더라도 DB 세션 삭제가 완료되면 로그아웃은 성공 처리합니다.
                   - 현재 로그인 세션만 종료하며 다른 기기의 로그인 세션에는 영향을 주지 않습니다.
 
-                  ### 성공 응답 및 프론트 연동
-                  - 성공 시 HTTP 200을 반환합니다.
-                  - 응답에는 `success`와 `meta`만 포함되고 `data` 필드는 없습니다.
-                  - 성공 응답을 받은 뒤 프론트에서 보관 중인 Access Token과 Refresh Token을 삭제해야 합니다.
-                  - 종료된 세션에 연결된 기존 토큰은 더 이상 사용할 수 없습니다.
+                  ### 응답 및 프론트 연동
+                  - 성공 시 HTTP 200을 반환하며 응답에는 `data` 필드 없이 `success`와 `meta`만 포함됩니다.
+                  - 성공 응답을 받은 뒤 프론트에서 보관 중인 Access Token과 Refresh Token을 삭제해야 하며 종료된 세션에 연결된 기존 토큰은 더 이상 사용할 수 없습니다.
 
-                  ### 오류 응답
+                  ### 오류 코드
                   - `401 INVALID_ACCESS_TOKEN`: Access Token 누락, 형식 오류, 만료 또는 무효 세션
                   - `409 SESSION_STATE_CONFLICT`: 동일 세션의 재발급·로그아웃 요청 경합
                   - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
@@ -458,7 +409,7 @@ public interface AuthApiDocs {
   @ApiResponses({
     @ApiResponse(
         responseCode = "200",
-        description = "로그아웃 성공. data 필드 없이 success와 meta만 반환",
+        description = "로그아웃 성공 (data 필드 없이 success와 meta만 반환)",
         useReturnTypeSchema = true,
         content =
             @Content(
@@ -470,7 +421,7 @@ public interface AuthApiDocs {
                                             {
                                               "success": true,
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-23T00:00:00Z"
                                               }
                                             }
@@ -494,7 +445,7 @@ public interface AuthApiDocs {
                                                 "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-23T00:00:00Z"
                                               }
                                             }
@@ -518,7 +469,7 @@ public interface AuthApiDocs {
                                               "message": "동일 세션의 로그아웃과 토큰 재발급이 동시에 처리되어 상태가 충돌했습니다."
                                             },
                                             "meta": {
-                                              "requestId": "example-request-id",
+                                              "requestId": "req_01J9ABCDEF",
                                               "timestamp": "2026-11-23T00:00:00Z"
                                             }
                                           }
@@ -542,7 +493,7 @@ public interface AuthApiDocs {
                                                 "message": "서버 처리 중 오류가 발생했습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-23T00:00:00Z"
                                               }
                                             }
@@ -568,45 +519,26 @@ public interface AuthApiDocs {
           """
                   Google Authorization Code와 PKCE 검증값으로 사용자를 인증하고 소셜 로그인을 처리합니다.
 
-                  ### 요청 방법
-                  - `POST /api/v1/auth/google`
-                  - `Content-Type: application/json`
-                  - Access Token 인증은 필요하지 않습니다.
-                  - 프론트에서 OAuth state를 검증한 후 인가 코드와 codeVerifier를 전달합니다.
-                  - 백엔드는 state를 요청받거나 직접 검증하지 않습니다.
-
-                  ### 요청 필드
-                  - `authorizationCode`: Google에서 발급받은 인가 코드입니다. 필수값이며 빈 문자열을 허용하지 않습니다.
-                  - `codeVerifier`: Google PKCE(S256) 인증에 사용한 원본 검증값입니다.
-                  - `codeVerifier`는 43~128자여야 합니다.
-                  - 허용 문자는 영문 대소문자, 숫자, `.`, `_`, `~`, `-`입니다.
+                  ### 요청 조건
+                  - `POST /api/v1/auth/google` (`Content-Type: application/json`)
+                  - Access Token 인증은 필요하지 않으며 프론트에서 OAuth state를 검증한 후 인가 코드와 codeVerifier를 전달하고 백엔드는 state를 요청받거나 직접 검증하지 않습니다.
+                  - `authorizationCode`: Google에서 발급받은 인가 코드로 필수값이며 빈 문자열을 허용하지 않습니다.
+                  - `codeVerifier`: Google PKCE(S256) 인증에 사용한 원본 검증값으로 43~128자이며 영문 대소문자, 숫자, `.`, `_`, `~`, `-`만 허용합니다.
                   - 요청값이 누락되거나 검증 조건을 충족하지 못하면 `400 INVALID_REQUEST`를 반환합니다.
 
-                  ### 소셜 인증 및 계정 식별
-                  - 백엔드는 인가 코드와 codeVerifier를 Google 토큰 API에 전달합니다.
-                  - 발급받은 Google Access Token으로 사용자 정보를 조회합니다.
-                  - Google 사용자 정보의 `sub`를 소셜 계정 고유 ID로 사용합니다.
-                  - `provider=GOOGLE`과 고유 ID의 조합으로 기존 계정을 조회합니다.
-                  - 소셜 이메일은 계정 식별 또는 저장에 사용하지 않습니다.
+                  ### 처리 기준
+                  - 백엔드는 인가 코드와 codeVerifier를 Google 토큰 API에 전달해 발급받은 Google Access Token으로 사용자 정보를 조회하고 `sub`를 소셜 계정 고유 ID로 사용합니다.
+                  - `provider=GOOGLE`과 고유 ID의 조합으로 기존 계정을 조회하며 소셜 이메일은 계정 식별 또는 저장에 사용하지 않습니다.
+                  - 신규 회원은 `PENDING` 계정과 소셜 연결을 생성하고, `PENDING` 회원은 기존 계정을 사용해 회원가입용 Signup Token을 발급합니다.
+                  - `ACTIVE` 회원은 새로운 로그인 세션을 만들고 Access Token과 Refresh Token을 발급합니다.
+                  - `BAN` 회원은 `403 SOCIAL_LOGIN_FORBIDDEN`을 반환하며, `DELETE` 회원은 기존 계정을 복구하지 않고 새로운 `PENDING` 계정을 생성합니다.
 
-                  ### 회원 상태별 처리
-                  - 신규 회원: PENDING 계정과 소셜 연결을 생성합니다.
-                  - PENDING 회원: 기존 계정을 사용하고 회원가입용 Signup Token을 발급합니다.
-                  - ACTIVE 회원: 새로운 로그인 세션을 만들고 Access Token과 Refresh Token을 발급합니다.
-                  - BAN 회원: `403 SOCIAL_LOGIN_FORBIDDEN`을 반환합니다.
-                  - DELETE 회원: 기존 계정을 복구하지 않고 새로운 PENDING 계정을 생성합니다.
+                  ### 응답 및 프론트 연동
+                  - 신규 회원과 기존 회원 모두 HTTP 200을 반환하며, 가입 대기 응답에는 Access Token과 Refresh Token 없이 `signupToken`과 `signupTokenExpiresIn`만 포함됩니다.
+                  - 로그인 완료 응답에는 `accessToken`, `refreshToken`, 각 토큰의 만료기간과 `user`(`role`, `nickname`, `profileImageUrl`)가 포함되며 저장된 프로필 이미지가 없으면 설정된 기본 프로필 이미지 URL을 사용합니다.
+                  - 프론트에서는 `data.signupToken` 또는 `data.accessToken`의 존재 여부로 결과를 구분하고, 로그인 완료 후 Access Token을 인증이 필요한 API의 Bearer 토큰으로 사용합니다.
 
-                  ### 성공 응답 및 프론트 연동
-                  - 신규 회원과 기존 회원 모두 HTTP 200을 반환합니다.
-                  - 가입 대기 응답에는 `signupToken`, `signupTokenExpiresIn`만 포함됩니다.
-                  - 가입 대기 응답에는 Access Token과 Refresh Token이 포함되지 않습니다.
-                  - 로그인 완료 응답에는 `accessToken`, `refreshToken`, 각 토큰의 만료기간과 `user`가 포함됩니다.
-                  - `user`에는 `role`, `nickname`, `profileImageUrl`이 포함됩니다.
-                  - 로그인 시 저장된 프로필 이미지가 없으면 설정된 기본 프로필 이미지 URL을 사용합니다.
-                  - 프론트에서는 `data.signupToken` 또는 `data.accessToken`의 존재 여부로 결과를 구분할 수 있습니다.
-                  - 로그인 완료 후 Access Token을 인증이 필요한 API의 Bearer 토큰으로 사용합니다.
-
-                  ### 오류 응답
+                  ### 오류 코드
                   - `400 INVALID_REQUEST`: 인가 코드 누락 또는 PKCE 검증값 형식 오류
                   - `401 OAUTH_AUTHENTICATION_FAILED`: Google 인증 실패 또는 인가 코드 만료
                   - `403 SOCIAL_LOGIN_FORBIDDEN`: 이용 제한 계정
@@ -651,7 +583,7 @@ public interface AuthApiDocs {
                                                         "signupTokenExpiresIn": 600
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-27T00:00:00Z"
                                                       }
                                                     }
@@ -674,7 +606,7 @@ public interface AuthApiDocs {
                                                         }
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-27T00:00:00Z"
                                                       }
                                                     }
@@ -699,7 +631,7 @@ public interface AuthApiDocs {
                                                 "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -723,7 +655,7 @@ public interface AuthApiDocs {
                                                 "message": "소셜 인증에 실패했거나 인가 코드가 만료되었습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -747,7 +679,7 @@ public interface AuthApiDocs {
                                                 "message": "이용이 제한된 계정은 소셜 로그인을 진행할 수 없습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -771,7 +703,7 @@ public interface AuthApiDocs {
                                                 "message": "동일한 리소스에 대한 요청이 동시에 처리되어 충돌이 발생했습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -795,7 +727,7 @@ public interface AuthApiDocs {
                                                 "message": "서버 처리 중 오류가 발생했습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -819,43 +751,25 @@ public interface AuthApiDocs {
           """
                   Kakao Authorization Code로 사용자를 인증하고 소셜 로그인을 처리합니다.
 
-                  ### 요청 방법
-                  - `POST /api/v1/auth/kakao`
-                  - `Content-Type: application/json`
-                  - Access Token 인증은 필요하지 않습니다.
-                  - 프론트에서 OAuth state를 검증한 후 인가 코드를 전달합니다.
-                  - 백엔드는 state를 요청받거나 직접 검증하지 않습니다.
+                  ### 요청 조건
+                  - `POST /api/v1/auth/kakao` (`Content-Type: application/json`)
+                  - Access Token 인증은 필요하지 않으며 프론트에서 OAuth state를 검증한 후 인가 코드를 전달하고 백엔드는 state를 요청받거나 직접 검증하지 않습니다.
+                  - `authorizationCode`: Kakao에서 발급받은 인가 코드로 필수값이며 null, 빈 문자열, 공백 문자열을 허용하지 않습니다.
+                  - Google과 달리 `codeVerifier`를 요청받지 않으며 요청값이 올바르지 않으면 `400 INVALID_REQUEST`를 반환합니다.
 
-                  ### 요청 필드
-                  - `authorizationCode`: Kakao에서 발급받은 인가 코드입니다.
-                  - 필수값이며 null, 빈 문자열, 공백 문자열을 허용하지 않습니다.
-                  - Google과 달리 `codeVerifier`를 요청받지 않습니다.
-                  - 요청값이 올바르지 않으면 `400 INVALID_REQUEST`를 반환합니다.
+                  ### 처리 기준
+                  - 백엔드는 인가 코드를 Kakao 토큰 API에 전달해 발급받은 Kakao Access Token으로 사용자 정보를 조회하고 `id`를 문자열로 변환해 소셜 계정 고유 ID로 사용합니다.
+                  - `provider=KAKAO`와 고유 ID의 조합으로 기존 계정을 조회하며 소셜 이메일은 계정 식별 또는 저장에 사용하지 않습니다.
+                  - 신규 회원은 `PENDING` 계정과 소셜 연결을 생성하고, `PENDING` 회원은 기존 계정을 사용해 회원가입용 Signup Token을 발급합니다.
+                  - `ACTIVE` 회원은 새로운 로그인 세션을 만들고 Access Token과 Refresh Token을 발급합니다.
+                  - `BAN` 회원은 `403 SOCIAL_LOGIN_FORBIDDEN`을 반환하며, `DELETE` 회원은 기존 계정을 복구하지 않고 새로운 `PENDING` 계정을 생성합니다.
 
-                  ### 소셜 인증 및 계정 식별
-                  - 백엔드는 인가 코드를 Kakao 토큰 API에 전달합니다.
-                  - 발급받은 Kakao Access Token으로 사용자 정보를 조회합니다.
-                  - 사용자 정보의 `id`를 문자열로 변환하여 소셜 계정 고유 ID로 사용합니다.
-                  - `provider=KAKAO`와 고유 ID의 조합으로 기존 계정을 조회합니다.
-                  - 소셜 이메일은 계정 식별 또는 저장에 사용하지 않습니다.
+                  ### 응답 및 프론트 연동
+                  - 가입 대기와 로그인 완료 모두 HTTP 200을 반환하며, 가입 대기 응답에는 `signupToken`과 `signupTokenExpiresIn`을 반환합니다.
+                  - 로그인 완료 응답에는 `accessToken`, `refreshToken`, 각 만료기간과 `user`(`role`, `nickname`, `profileImageUrl`)를 반환하며 저장된 프로필 이미지가 없으면 설정된 기본 프로필 이미지 URL을 사용합니다.
+                  - 프론트에서는 `data.signupToken` 또는 `data.accessToken`의 존재 여부로 결과를 구분하고, 로그인 완료 후 Access Token을 인증이 필요한 API의 Bearer 토큰으로 사용합니다.
 
-                  ### 회원 상태별 처리
-                  - 신규 회원: PENDING 계정과 소셜 연결을 생성합니다.
-                  - PENDING 회원: 기존 계정을 사용하고 회원가입용 Signup Token을 발급합니다.
-                  - ACTIVE 회원: 새로운 로그인 세션을 만들고 Access Token과 Refresh Token을 발급합니다.
-                  - BAN 회원: `403 SOCIAL_LOGIN_FORBIDDEN`을 반환합니다.
-                  - DELETE 회원: 기존 계정을 복구하지 않고 새로운 PENDING 계정을 생성합니다.
-
-                  ### 성공 응답 및 프론트 연동
-                  - 가입 대기와 로그인 완료 모두 HTTP 200을 반환합니다.
-                  - 가입 대기: `signupToken`, `signupTokenExpiresIn`을 반환합니다.
-                  - 로그인 완료: `accessToken`, `refreshToken`, 각 만료기간과 `user`를 반환합니다.
-                  - `user`에는 `role`, `nickname`, `profileImageUrl`이 포함됩니다.
-                  - 저장된 프로필 이미지가 없으면 설정된 기본 프로필 이미지 URL을 사용합니다.
-                  - 프론트에서는 `data.signupToken` 또는 `data.accessToken`의 존재 여부로 결과를 구분할 수 있습니다.
-                  - 로그인 완료 후 Access Token을 인증이 필요한 API의 Bearer 토큰으로 사용합니다.
-
-                  ### 오류 응답
+                  ### 오류 코드
                   - `400 INVALID_REQUEST`: 인가 코드 누락 또는 빈 값
                   - `401 OAUTH_AUTHENTICATION_FAILED`: Kakao 인증 실패 또는 인가 코드 만료
                   - `403 SOCIAL_LOGIN_FORBIDDEN`: 이용 제한 계정
@@ -899,7 +813,7 @@ public interface AuthApiDocs {
                                                         "signupTokenExpiresIn": 600
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-27T00:00:00Z"
                                                       }
                                                     }
@@ -922,7 +836,7 @@ public interface AuthApiDocs {
                                                         }
                                                       },
                                                       "meta": {
-                                                        "requestId": "example-request-id",
+                                                        "requestId": "req_01J9ABCDEF",
                                                         "timestamp": "2026-11-27T00:00:00Z"
                                                       }
                                                     }
@@ -947,7 +861,7 @@ public interface AuthApiDocs {
                                                 "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -971,7 +885,7 @@ public interface AuthApiDocs {
                                                 "message": "소셜 인증에 실패했거나 인가 코드가 만료되었습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -995,7 +909,7 @@ public interface AuthApiDocs {
                                                 "message": "이용이 제한된 계정은 소셜 로그인을 진행할 수 없습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -1019,7 +933,7 @@ public interface AuthApiDocs {
                                                 "message": "동일한 리소스에 대한 요청이 동시에 처리되어 충돌이 발생했습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }
@@ -1043,7 +957,7 @@ public interface AuthApiDocs {
                                                 "message": "서버 처리 중 오류가 발생했습니다."
                                               },
                                               "meta": {
-                                                "requestId": "example-request-id",
+                                                "requestId": "req_01J9ABCDEF",
                                                 "timestamp": "2026-11-27T00:00:00Z"
                                               }
                                             }

@@ -18,7 +18,11 @@ public record GoogleLoginRequest(
             requiredMode = Schema.RequiredMode.REQUIRED)
         String authorizationCode,
     @Schema(
-            description = "Google PKCE(S256) 검증용 codeVerifier. 43~128자의 허용 문자로 구성",
+            description =
+                """
+                Google PKCE(S256) 검증용 `codeVerifier`
+                - 43~128자의 허용 문자로 구성
+                """,
             example = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             minLength = 43,
             maxLength = 128,

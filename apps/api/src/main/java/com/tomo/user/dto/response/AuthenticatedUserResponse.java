@@ -21,7 +21,11 @@ public record AuthenticatedUserResponse(
             requiredMode = Schema.RequiredMode.REQUIRED)
         String accessToken,
     @Schema(
-            description = "토큰 재발급에 사용하는 Refresh Token. Authorization Bearer 헤더로 전달합니다.",
+            description =
+                """
+                토큰 재발급에 사용하는 Refresh Token
+                - `Authorization: Bearer` 헤더로 전달
+                """,
             example = "123.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             requiredMode = Schema.RequiredMode.REQUIRED)
         String refreshToken,

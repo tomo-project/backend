@@ -17,12 +17,26 @@ import java.time.OffsetDateTime;
  */
 @Schema(description = "집중 세션 To-do 연결 응답")
 public record FocusSessionTodoLinkResponse(
-    @Schema(description = "집중 세션 ID", example = "session_01J9ABCDEF") String sessionId,
-    @Schema(description = "처리 후 상태", example = "FOCUSING") FocusSessionStatus status,
-    @Schema(description = "설정 집중시간(분)", example = "25") int focusMinutes,
-    @Schema(description = "설정 휴식시간(분)", example = "5") int breakMinutes,
-    @Schema(description = "반복 횟수", example = "4") int repeatCount,
-    @Schema(description = "시작 시각(UTC)", example = "2026-10-06T01:00:00Z")
+    @Schema(
+            description = "집중 세션 ID",
+            example = "session_01J9ABCDEF",
+            requiredMode = Schema.RequiredMode.REQUIRED)
+        String sessionId,
+    @Schema(
+            description = "처리 후 상태",
+            example = "FOCUSING",
+            requiredMode = Schema.RequiredMode.REQUIRED)
+        FocusSessionStatus status,
+    @Schema(description = "설정 집중시간(분)", example = "25", requiredMode = Schema.RequiredMode.REQUIRED)
+        int focusMinutes,
+    @Schema(description = "설정 휴식시간(분)", example = "5", requiredMode = Schema.RequiredMode.REQUIRED)
+        int breakMinutes,
+    @Schema(description = "반복 횟수", example = "4", requiredMode = Schema.RequiredMode.REQUIRED)
+        int repeatCount,
+    @Schema(
+            description = "시작 시각(UTC)",
+            example = "2026-10-06T01:00:00Z",
+            requiredMode = Schema.RequiredMode.REQUIRED)
         OffsetDateTime startedAt) {
 
   /**

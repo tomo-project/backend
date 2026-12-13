@@ -18,7 +18,13 @@ import java.util.List;
  */
 @Schema(description = "알림 목록 조회 응답")
 public record NotificationListResponse(
-    @Schema(description = "알림 목록. 조회 결과가 없으면 빈 배열", requiredMode = Schema.RequiredMode.REQUIRED)
+    @Schema(
+            description =
+                """
+                알림 목록
+                - 조회 결과가 없으면 빈 배열
+                """,
+            requiredMode = Schema.RequiredMode.REQUIRED)
         List<NotificationItemResponse> notification,
     @Schema(
             description = "페이지 번호(0부터 시작)",
@@ -98,7 +104,11 @@ public record NotificationListResponse(
               requiredMode = Schema.RequiredMode.REQUIRED)
           String body,
       @Schema(
-              description = "관련 To-do ID. 시스템 알림은 null",
+              description =
+                  """
+                  관련 To-do ID
+                  - 시스템 알림(`SYSTEM`)은 `null`
+                  """,
               example = "15",
               nullable = true,
               requiredMode = Schema.RequiredMode.REQUIRED)

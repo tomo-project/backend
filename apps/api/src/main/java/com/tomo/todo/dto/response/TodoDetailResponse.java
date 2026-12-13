@@ -36,7 +36,7 @@ public record TodoDetailResponse(
         LocalDate dueDate,
     @Schema(
             description = "알림 시각 (미설정 시 null)",
-            example = "2026-10-06T18:00:00+09:00",
+            example = "2026-10-06T09:00:00Z",
             nullable = true,
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         OffsetDateTime reminderAt,

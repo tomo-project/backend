@@ -18,13 +18,21 @@ import java.io.IOException;
 @JsonDeserialize(using = PushRegistrationRequest.Deserializer.class)
 public record PushRegistrationRequest(
     @Schema(
-            description = "Firebase 설치 ID. 해제는 null",
+            description =
+                """
+                Firebase 설치 ID
+                - 등록 해제 시 `null` 전달
+                """,
             nullable = true,
             example = "c123456789012345678901",
             requiredMode = Schema.RequiredMode.REQUIRED)
         String fid,
     @Schema(
-            description = "프로필 또는 등록 API에서 받은 버전. 최초 등록은 null",
+            description =
+                """
+                프로필 또는 등록 API에서 받은 서버 버전
+                - 최초 등록 시 `null` 전달
+                """,
             nullable = true,
             example = "2026-12-05T14:30:00.000001Z",
             requiredMode = Schema.RequiredMode.REQUIRED)

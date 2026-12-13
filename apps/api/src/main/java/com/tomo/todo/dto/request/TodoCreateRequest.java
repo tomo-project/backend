@@ -62,7 +62,7 @@ public record TodoCreateRequest(
         Integer estimatedMinutes,
     @Schema(
             description = "알림 시각 (선택, ISO 8601 date-time)",
-            example = "2026-10-06T18:00:00+09:00",
+            example = "2026-10-06T09:00:00Z",
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         OffsetDateTime reminderAt) {
 

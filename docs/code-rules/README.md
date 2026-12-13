@@ -377,6 +377,7 @@ ArchUnit은 [ArchitectureTest](../../apps/api/src/test/java/com/tomo/architectur
 
 ## 관련 문서
 
+- [OpenAPI & Scalar 문서 작성 규칙](openapi.md)
 - [명세 원본 규칙](specification.md)
 - [Git Convention](../CONVENTION.md)
 - [Git Workflow](../WORKFLOW.md)

@@ -17,7 +17,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 
 /** 알림 조회 및 읽음 처리 API 명세. */
-@Tag(name = "Notification", description = "알림 목록 조회 및 읽음 처리 API")
+@Tag(name = "Notification", description = "알림 조회 및 읽음 처리 API")
 public interface NotificationApiDocs {
   /**
    * 본인의 유효한 알림을 조회한다.
@@ -34,32 +34,36 @@ public interface NotificationApiDocs {
       summary = "알림 목록 조회",
       description =
           """
-                              ### 요청 방법
-                              - `GET /api/v1/notifications`, Access Token 인증 필수. 사용자 ID는 인증 정보에서만 결정합니다.
-                              - type: TODO 또는 SYSTEM, 미전달 시 전체. read: true/false, 미전달 시 전체.
-                              - page: 0부터 시작, 기본 0. size: 1~100, 기본 20. 빈 값·중복 파라미터·잘못된 타입·범위 초과는 400입니다.
+          Access Token으로 인증된 사용자의 만료되지 않은 알림 목록을 페이지네이션하여 조회합니다.
 
-                              ### 처리 및 응답
-                              - 본인의 만료되지 않은 알림만 생성 시각과 ID 내림차순으로 조회합니다.
-                              - notification은 배열이며 데이터가 없으면 빈 배열입니다. totalElements는 필터 적용 전체 개수입니다.
-                              - TODO는 todoId를 반환하고 SYSTEM은 null입니다. 삭제된 To-do도 기존 알림은 유지합니다.
-                              - read는 최초 읽음 시각 기록 여부, createdAt은 UTC ISO 8601입니다.
-                              - suppressTodoNotification은 복구 기한 내 활성 집중 세션이 있을 때 true입니다. 알림 목록은 유지하되 즉시 노출만 제한합니다. 마지막 접속 시각은 갱신하지 않습니다.
-                              - FCM 수신 시 이 API를 갱신하고, read=false&page=0&size=1을 30초마다 조회하는 방식도 보조 수단으로 유지합니다.
-                              - 집중 중 필수 시스템 표시에는 type=SYSTEM을 사용합니다. 집중 중 생성된 To-do는 푸시하지 않으며 종료 후 목록에서만 확인합니다.
-                              - 푸시 수신 자체로 읽음 처리하지 않습니다. 클릭 시 인증·소유권 확인 후 기존 읽음 API를 사용합니다.
-                              - Firebase 접수 여부나 브라우저 푸시 실패와 무관하게 DB 목록이 최종 기준입니다.
-                              - 웹 푸시는 알림 권한을 허용한 유효 등록 세션에 전달하며, 예약 시각부터 최대 5분 동안만 유효합니다.
-                              - FCM data-only payload는 notificationId, type, todoId, sessionId, revision, validUntil을 문자열로 제공합니다. 제목·본문·회원 ID는 전송하지 않습니다.
-                              - Service Worker는 현재 세션과 등록 버전 및 validUntil을 검증하고, 만료되었거나 다른 세션의 푸시는 표시하지 않습니다. 동일 notificationId는 중복 표시하지 않습니다.
-                              - 푸시 실패·권한 거부·지원하지 않는 환경은 기존 목록 폴링으로 처리합니다. 이미 외부 발송 요청한 메시지의 취소는 보장하지 않습니다.
-                              - 현재 웹 푸시 발송 대상은 To-do 예약 알림입니다. 시스템 알림의 생성·외부 발송은 별도 기능 범위입니다.
+          ### 요청 조건
+          - `GET /api/v1/notifications` 엔드포인트이며 `Authorization: Bearer {accessToken}` 인증이 필요하고 사용자 ID는 인증 정보에서만 결정합니다.
+          - `type`은 `TODO` 또는 `SYSTEM`을 허용하며 미전달 시 전체 유형을 조회합니다.
+          - `read`는 `true` 또는 `false`를 허용하며 미전달 시 전체 읽음 상태를 조회합니다.
+          - `page`는 `0`부터 시작하며 기본값은 `0`이고 `size`는 `1~100` 범위의 기본값 `20`을 사용합니다.
+          - 빈 값, 중복 파라미터, 잘못된 타입 또는 허용 범위 초과는 `400 INVALID_REQUEST`를 반환합니다.
 
-                              ### 오류 응답
-                              - `400 INVALID_REQUEST`: 지원하지 않는 알림 유형·읽음 조건, 페이지 범위 오류, 빈 값 또는 중복 파라미터
-                              - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
-                              - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
-                              """,
+          ### 처리 기준
+          - 본인의 만료되지 않은 알림만 생성 시각과 ID 내림차순으로 조회하며 마지막 접속 시각은 갱신하지 않습니다.
+          - 삭제된 To-do의 기존 알림도 만료 전까지 유지하며 Firebase 접수 여부나 브라우저 푸시 실패와 무관하게 DB 목록을 최종 기준으로 삼습니다.
+          - 현재 웹 푸시 발송 대상은 To-do 예약 알림이며 시스템 알림의 생성·외부 발송은 별도 기능 범위입니다.
+          - 웹 푸시는 알림 권한을 허용한 유효 등록 세션에 전달하며 예약 시각부터 최대 5분 동안만 유효하고 이미 외부 발송 요청한 메시지의 취소는 보장하지 않습니다.
+          - 집중 중 생성된 To-do는 푸시하지 않고 종료 후 목록에서만 확인하며 푸시 수신 자체로는 읽음 처리하지 않습니다.
+
+          ### 응답 및 프론트 연동
+          - `notification`은 배열이며 데이터가 없으면 빈 배열을 반환하고 `totalElements`는 필터가 적용된 전체 개수입니다.
+          - `TODO` 유형은 `todoId`를 반환하고 `SYSTEM` 유형은 `null`을 반환하며, `read`는 최초 읽음 시각 기록 여부이고 `createdAt`은 UTC ISO 8601 형식입니다.
+          - `suppressTodoNotification`은 복구 기한 내 활성 집중 세션이 있을 때 `true`이며 알림 목록은 유지하되 즉시 노출만 제한합니다.
+          - FCM 수신 시 이 API로 목록을 갱신하고 `read=false&page=0&size=1`을 30초마다 조회하는 방식도 보조 수단으로 유지하며, 푸시 실패·권한 거부·지원하지 않는 환경은 기존 목록 폴링으로 처리합니다.
+          - 집중 중 필수 시스템 표시에는 `type=SYSTEM`을 사용하며 알림 클릭 시 인증·소유권 확인 후 기존 읽음 API를 사용합니다.
+          - FCM data-only payload는 `notificationId`, `type`, `todoId`, `sessionId`, `revision`, `validUntil`을 문자열로 제공하며 제목·본문·회원 ID는 전송하지 않습니다.
+          - Service Worker는 현재 세션과 등록 버전 및 `validUntil`을 검증해 만료되었거나 다른 세션의 푸시는 표시하지 않으며 동일 `notificationId`도 중복 표시하지 않습니다.
+
+          ### 오류 코드
+          - `400 INVALID_REQUEST`: 지원하지 않는 알림 유형·읽음 조건, 페이지 범위 오류, 빈 값 또는 중복 파라미터
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
       security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
   @ApiResponses({
     @ApiResponse(
@@ -93,7 +97,7 @@ public interface NotificationApiDocs {
                                         "suppressTodoNotification": false
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -117,7 +121,7 @@ public interface NotificationApiDocs {
                                         "message": "요청 필드 또는 도메인 검증 조건이 올바르지 않습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -141,7 +145,7 @@ public interface NotificationApiDocs {
                                         "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -165,7 +169,7 @@ public interface NotificationApiDocs {
                                         "message": "서버 처리 중 오류가 발생했습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -199,22 +203,28 @@ public interface NotificationApiDocs {
       summary = "알림 읽음 처리",
       description =
           """
-                              ### 요청 방법
-                              - `PATCH /api/v1/notifications/{notificationId}/read`, Access Token 인증 필수.
-                              - notificationId는 양의 Long 정수입니다. 요청 본문은 없습니다.
+          Access Token으로 인증된 사용자 본인의 유효한 단일 알림을 읽음 처리합니다.
 
-                              ### 처리 기준
-                              - 본인의 유효한 알림만 읽음 처리합니다. 이미 읽은 알림은 최초 읽음 시각을 유지하며 200을 반환합니다.
-                              - 관련 To-do가 삭제된 경우에도 알림이 유효하면 읽음 처리할 수 있습니다.
+          ### 요청 조건
+          - `PATCH /api/v1/notifications/{notificationId}/read` 엔드포인트이며 `Authorization: Bearer {accessToken}` 인증이 필요합니다.
+          - `notificationId`는 양의 Long 정수 Path Parameter이며 요청 본문은 없습니다.
 
-                              ### 오류 응답
-                              - `400 INVALID_NOTIFICATION_ID`: `notificationId`가 양의 정수가 아니거나 유효한 ID 형식이 아닌 경우
-                              - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
-                              - `403 NOTIFICATION_READ_FORBIDDEN`: 다른 사용자의 유효한 알림을 읽음 처리하려는 경우
-                              - `404 NOTIFICATION_NOT_FOUND`: 요청한 알림이 존재하지 않거나 만료된 경우
-                              - `409 CONCURRENT_REQUEST_CONFLICT`: 동시 요청으로 DB 잠금 경합이 발생한 경우. 최신 상태를 확인한 후 다시 요청할 수 있습니다.
-                              - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
-                              """,
+          ### 처리 기준
+          - 본인의 유효한 알림만 읽음 처리하며 이미 읽은 알림은 최초 읽음 시각을 유지한 채 `200 OK`를 반환합니다.
+          - 관련 To-do가 삭제된 경우에도 알림이 유효하면 읽음 처리할 수 있습니다.
+
+          ### 응답 및 프론트 연동
+          - 성공 시 `data` 필드 없이 공통 성공 응답(`success: true`, `meta`)만 반환합니다.
+          - 이미 읽은 알림에 대한 반복 요청도 성공으로 처리하며 `409 CONCURRENT_REQUEST_CONFLICT` 발생 시 최신 상태를 확인한 후 다시 요청할 수 있습니다.
+
+          ### 오류 코드
+          - `400 INVALID_NOTIFICATION_ID`: `notificationId`가 양의 정수가 아니거나 유효한 ID 형식이 아닌 경우
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `403 NOTIFICATION_READ_FORBIDDEN`: 다른 사용자의 유효한 알림을 읽음 처리하려는 경우
+          - `404 NOTIFICATION_NOT_FOUND`: 요청한 알림이 존재하지 않거나 만료된 경우
+          - `409 CONCURRENT_REQUEST_CONFLICT`: 동시 요청으로 DB 잠금 경합이 발생한 경우(최신 상태 확인 후 재요청 가능)
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
       security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
   @ApiResponses({
     @ApiResponse(
@@ -231,7 +241,7 @@ public interface NotificationApiDocs {
                                     {
                                       "success": true,
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -255,7 +265,7 @@ public interface NotificationApiDocs {
                                         "message": "notificationId가 올바르지 않거나 유효한 ID 형식이 아닙니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -279,7 +289,7 @@ public interface NotificationApiDocs {
                                         "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -303,7 +313,7 @@ public interface NotificationApiDocs {
                                         "message": "다른 사용자의 알림을 읽음 처리할 권한이 없습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -327,7 +337,7 @@ public interface NotificationApiDocs {
                                         "message": "요청한 알림이 존재하지 않습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -351,7 +361,7 @@ public interface NotificationApiDocs {
                                         "message": "동일한 리소스에 대한 요청이 동시에 처리되어 충돌이 발생했습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -375,7 +385,7 @@ public interface NotificationApiDocs {
                                         "message": "서버 처리 중 오류가 발생했습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -401,19 +411,25 @@ public interface NotificationApiDocs {
       summary = "전체 알림 읽음 처리",
       description =
           """
-                              ### 요청 방법
-                              - `PATCH /api/v1/notifications/read-all`, Access Token 인증 필수. 요청 본문은 없습니다.
+          Access Token으로 인증된 사용자 본인의 모든 유효한 알림을 일괄 읽음 처리합니다.
 
-                              ### 처리 기준
-                              - 현재 페이지·필터와 관계없이 본인의 모든 유효 알림을 읽음 처리합니다.
-                              - 빈 목록이나 이미 읽은 알림에 대해 반복 요청해도 200을 반환하며 최초 읽음 시각을 유지합니다.
-                              - 전체 읽음 처리 트랜잭션이 먼저 회원 잠금을 얻으면, 그 트랜잭션 완료 후 새로 생성된 알림은 미확인 상태로 유지됩니다.
+          ### 요청 조건
+          - `PATCH /api/v1/notifications/read-all` 엔드포인트이며 `Authorization: Bearer {accessToken}` 인증이 필요하고 요청 본문은 없습니다.
 
-                              ### 오류 응답
-                              - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
-                              - `409 CONCURRENT_REQUEST_CONFLICT`: 동시 요청으로 DB 잠금 경합이 발생한 경우. 최신 상태를 확인한 후 다시 요청할 수 있습니다.
-                              - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
-                              """,
+          ### 처리 기준
+          - 현재 페이지·필터와 관계없이 본인의 모든 유효 알림을 읽음 처리합니다.
+          - 빈 목록이나 이미 읽은 알림에 대해 반복 요청해도 `200 OK`를 반환하며 최초 읽음 시각을 유지합니다.
+          - 전체 읽음 처리 트랜잭션이 먼저 회원 잠금을 얻으면 그 트랜잭션 완료 후 새로 생성된 알림은 미확인 상태로 유지됩니다.
+
+          ### 응답 및 프론트 연동
+          - 성공 시 `data` 필드 없이 공통 성공 응답(`success: true`, `meta`)만 반환합니다.
+          - 전체 읽음 처리 후 알림 배지나 목록 상태를 갱신하며 `409 CONCURRENT_REQUEST_CONFLICT` 발생 시 최신 상태를 확인한 후 다시 요청할 수 있습니다.
+
+          ### 오류 코드
+          - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
+          - `409 CONCURRENT_REQUEST_CONFLICT`: 동시 요청으로 DB 잠금 경합이 발생한 경우(최신 상태 확인 후 재요청 가능)
+          - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
+          """,
       security = @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH))
   @ApiResponses({
     @ApiResponse(
@@ -430,7 +446,7 @@ public interface NotificationApiDocs {
                                     {
                                       "success": true,
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -454,7 +470,7 @@ public interface NotificationApiDocs {
                                         "message": "accessToken이 없거나 형식이 올바르지 않거나 만료·폐기되었습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -478,7 +494,7 @@ public interface NotificationApiDocs {
                                         "message": "동일한 리소스에 대한 요청이 동시에 처리되어 충돌이 발생했습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }
@@ -502,7 +518,7 @@ public interface NotificationApiDocs {
                                         "message": "서버 처리 중 오류가 발생했습니다."
                                       },
                                       "meta": {
-                                        "requestId": "example-request-id",
+                                        "requestId": "req_01J9ABCDEF",
                                         "timestamp": "2026-12-05T10:30:00Z"
                                       }
                                     }

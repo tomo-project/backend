@@ -14,7 +14,7 @@ import java.time.ZoneOffset;
 public record ResponseMeta(
     @Schema(
             description = "요청 식별자",
-            example = "example-request-id",
+            example = "req_01J9ABCDEF",
             requiredMode = Schema.RequiredMode.REQUIRED)
         String requestId,
     @Schema(

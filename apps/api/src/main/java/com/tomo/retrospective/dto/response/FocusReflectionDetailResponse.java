@@ -28,8 +28,15 @@ public record FocusReflectionDetailResponse(
         Integer focusScore,
     @Schema(
             description =
-                "선택한 방해요소. SMARTPHONE_SNS(스마트폰·SNS), NOISE(주변 소음), FATIGUE(피로·졸림),"
-                    + " DISTRACTING_THOUGHTS(잡생각·걱정), OTHERS_INTERRUPTION(타인의 방해), OTHER(기타)",
+                """
+                선택한 방해요소 목록
+                - `SMARTPHONE_SNS`: 스마트폰·SNS
+                - `NOISE`: 주변 소음
+                - `FATIGUE`: 피로·졸림
+                - `DISTRACTING_THOUGHTS`: 잡생각·걱정
+                - `OTHERS_INTERRUPTION`: 타인의 방해
+                - `OTHER`: 기타
+                """,
             example = "[\"SMARTPHONE_SNS\", \"FATIGUE\"]",
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         List<FocusDistractionCode> distractions,
