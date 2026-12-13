@@ -6,22 +6,22 @@ import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import java.io.IOException;
 
-/** 소수·문자열·불리언·int32 범위 초과 값의 묵시적 변환을 거부하고 순수 int32 정수 토큰만 역직렬화한다. */
+/** Jackson 기본 Integer 역직렬화가 소수 절삭이나 문자열·불리언 강제 변환을 허용하는 문제를 막기 위해 정수 계약만 엄격하게 적용한다. */
 final class StrictIntegerDeserializer extends StdDeserializer<Integer> {
   private static final long serialVersionUID = 1L;
 
-  /** {@link Integer} 전용 엄격 역직렬화기를 생성한다. */
+  /** 집중 회고 점수 정수 전용 역직렬화기를 생성한다. */
   StrictIntegerDeserializer() {
     super(Integer.class);
   }
 
   /**
-   * JSON 정수 토큰이 int32 범위인 경우에만 {@link Integer}로 변환한다.
+   * API 계약에 따라 묵시적 타입 변환 없이 int32 정수 값만 수용한다.
    *
    * @param parser JSON 파서
    * @param context Jackson 역직렬화 컨텍스트
-   * @return int32 정수 값
-   * @throws IOException 정수 토큰이 아니거나 int32 범위를 벗어난 경우
+   * @return 검증된 정수 값
+   * @throws IOException API 정수 계약을 위반한 토큰인 경우
    */
   @Override
   public Integer deserialize(JsonParser parser, DeserializationContext context) throws IOException {

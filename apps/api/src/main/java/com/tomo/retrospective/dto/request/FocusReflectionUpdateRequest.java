@@ -243,7 +243,14 @@ public record FocusReflectionUpdateRequest(
           context.reportInputMismatch(FocusDistractionCode.class, "distractions 원소는 문자열 코드여야 합니다.");
           return null;
         } else {
-          distractions.add(context.readTreeAsValue(element, FocusDistractionCode.class));
+          String rawCode = element.textValue();
+          try {
+            distractions.add(FocusDistractionCode.valueOf(rawCode));
+          } catch (IllegalArgumentException exception) {
+            context.reportInputMismatch(
+                FocusDistractionCode.class, "허용된 방해요소 코드 문자열이 아닙니다: %s", rawCode);
+            return null;
+          }
         }
       }
       return distractions;

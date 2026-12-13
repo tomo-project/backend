@@ -45,6 +45,7 @@ public record FocusReflectionCreateRequest(
                 """,
             example = "[\"SMARTPHONE_SNS\", \"FATIGUE\"]",
             requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        @JsonDeserialize(contentUsing = StrictFocusDistractionCodeDeserializer.class)
         List<@NotNull FocusDistractionCode> distractions,
     @Schema(
             description = "기타 방해요소",
