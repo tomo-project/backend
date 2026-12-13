@@ -1186,6 +1186,213 @@ class RetrospectiveQaIntegrationTest {
         .isEqualTo(outboxCountBefore);
   }
 
+  @Test
+  @DisplayName(
+      "BE-27-1: 선택 필드(otherDistraction·note)가 있는 본인 집중 회고 상세 조회 시 DB 원본과 개별 Enum 문자열 배열이 일치한다")
+  void getsOwnReflectionDetailWithOptionalFieldsMatchingDatabase() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(2)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String sessionIdA =
+        createEndedSession(accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+    String controlSessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.STOPPED, baseStartedAt, 15);
+
+    Map<String, Object> payloadA = new HashMap<>();
+    payloadA.put("focusScore", 4);
+    payloadA.put("distractions", List.of("SMARTPHONE_SNS", "FATIGUE"));
+    payloadA.put("otherDistraction", "택배 도착");
+    payloadA.put("note", "계획한 내용을 대부분 완료했다.");
+    long recordIdA = postReflection(accountA, sessionIdA, payloadA);
+
+    Map<String, Object> controlPayloadB = new HashMap<>();
+    controlPayloadB.put("focusScore", 2);
+    controlPayloadB.put("distractions", List.of("NOISE"));
+    controlPayloadB.put("otherDistraction", "B 기타");
+    controlPayloadB.put("note", "B 대조군 회고");
+    long controlRecordIdB = postReflection(accountB, controlSessionIdB, controlPayloadB);
+
+    Map<String, Object> reflectionBeforeA = fetchReflectionRow(recordIdA);
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    Map<String, Object> controlReflectionBeforeB = fetchReflectionRow(controlRecordIdB);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    // when
+    MvcResult detailResultA =
+        mockMvc
+            .perform(
+                get(RECORD_DETAIL_PATH, recordIdA)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.focusScore").value(4))
+            .andExpect(jsonPath("$.data.distractions").isArray())
+            .andExpect(jsonPath("$.data.distractions.length()").value(2))
+            .andExpect(jsonPath("$.data.distractions[0]").value("SMARTPHONE_SNS"))
+            .andExpect(jsonPath("$.data.distractions[1]").value("FATIGUE"))
+            .andExpect(jsonPath("$.data.otherDistraction").value("택배 도착"))
+            .andExpect(jsonPath("$.data.note").value("계획한 내용을 대부분 완료했다."))
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    // then
+    JsonNode dataNodeA =
+        objectMapper.readTree(detailResultA.getResponse().getContentAsString()).path("data");
+    Map<String, Object> reflectionAfterA = fetchReflectionRow(recordIdA);
+    List<String> dbDistractionsA = fetchDistractionCodes(recordIdA);
+
+    assertThat(dataNodeA.path("sessionId").asText()).isEqualTo(reflectionAfterA.get("session_id"));
+    assertThat(dataNodeA.path("focusScore").asInt())
+        .isEqualTo(((Number) reflectionAfterA.get("focus_score")).intValue());
+    assertThat(dataNodeA.path("otherDistraction").asText())
+        .isEqualTo(reflectionAfterA.get("other_distraction"));
+    assertThat(dataNodeA.path("note").asText()).isEqualTo(reflectionAfterA.get("note"));
+    assertThat(dataNodeA.path("distractions").get(0).isTextual()).isTrue();
+    assertThat(dataNodeA.path("distractions").get(1).isTextual()).isTrue();
+    assertThat(dbDistractionsA).containsExactlyInAnyOrder("SMARTPHONE_SNS", "FATIGUE");
+
+    assertThat(reflectionAfterA).isEqualTo(reflectionBeforeA);
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+    assertThat(fetchReflectionRow(controlRecordIdB)).isEqualTo(controlReflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+
+    mockMvc
+        .perform(
+            get(RECORD_DETAIL_PATH, controlRecordIdB)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.sessionId").value(controlSessionIdB))
+        .andExpect(jsonPath("$.data.focusScore").value(2))
+        .andExpect(jsonPath("$.data.distractions.length()").value(1))
+        .andExpect(jsonPath("$.data.distractions[0]").value("NOISE"))
+        .andExpect(jsonPath("$.data.otherDistraction").value("B 기타"))
+        .andExpect(jsonPath("$.data.note").value("B 대조군 회고"));
+  }
+
+  @Test
+  @DisplayName(
+      "BE-27-1: 선택 필드(otherDistraction·note)가 없는 본인 집중 회고 상세 조회 시 null 필드와 방해요소 배열이 DB 원본과 일치한다")
+  void getsOwnReflectionDetailWithoutOptionalFieldsMatchingDatabase() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDateTime baseStartedAt =
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
+            .minusHours(3)
+            .truncatedTo(ChronoUnit.SECONDS);
+
+    String twoDistractionSessionIdA =
+        createEndedSession(accountA.userId(), FocusSessionStatus.STOPPED, baseStartedAt, 15);
+    String noDistractionSessionIdA =
+        createEndedSession(
+            accountA.userId(), FocusSessionStatus.COMPLETED, baseStartedAt.plusMinutes(30), 25);
+    String controlSessionIdB =
+        createEndedSession(accountB.userId(), FocusSessionStatus.COMPLETED, baseStartedAt, 25);
+
+    long twoDistractionRecordIdA =
+        postReflection(
+            accountA,
+            twoDistractionSessionIdA,
+            Map.of("focusScore", 4, "distractions", List.of("SMARTPHONE_SNS", "FATIGUE")));
+    long noDistractionRecordIdA =
+        postReflection(accountA, noDistractionSessionIdA, Map.of("focusScore", 4));
+    long controlRecordIdB =
+        postReflection(
+            accountB,
+            controlSessionIdB,
+            Map.of(
+                "focusScore",
+                5,
+                "distractions",
+                List.of("OTHER"),
+                "otherDistraction",
+                "B 기타",
+                "note",
+                "B 메모"));
+
+    Map<String, Object> controlReflectionBeforeB = fetchReflectionRow(controlRecordIdB);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class);
+
+    // when
+    MvcResult twoDistractionResult =
+        mockMvc
+            .perform(
+                get(RECORD_DETAIL_PATH, twoDistractionRecordIdA)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(twoDistractionSessionIdA))
+            .andExpect(jsonPath("$.data.focusScore").value(4))
+            .andExpect(jsonPath("$.data.distractions").isArray())
+            .andExpect(jsonPath("$.data.distractions.length()").value(2))
+            .andExpect(jsonPath("$.data.distractions[0]").value("SMARTPHONE_SNS"))
+            .andExpect(jsonPath("$.data.distractions[1]").value("FATIGUE"))
+            .andExpect(jsonPath("$.data.otherDistraction").isEmpty())
+            .andExpect(jsonPath("$.data.note").isEmpty())
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    MvcResult noDistractionResult =
+        mockMvc
+            .perform(
+                get(RECORD_DETAIL_PATH, noDistractionRecordIdA)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(noDistractionSessionIdA))
+            .andExpect(jsonPath("$.data.focusScore").value(4))
+            .andExpect(jsonPath("$.data.distractions").isArray())
+            .andExpect(jsonPath("$.data.distractions.length()").value(0))
+            .andExpect(jsonPath("$.data.otherDistraction").isEmpty())
+            .andExpect(jsonPath("$.data.note").isEmpty())
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    // then
+    JsonNode twoDistractionData =
+        objectMapper.readTree(twoDistractionResult.getResponse().getContentAsString()).path("data");
+    Map<String, Object> twoDistractionRow = fetchReflectionRow(twoDistractionRecordIdA);
+    assertThat(twoDistractionData.path("sessionId").asText())
+        .isEqualTo(twoDistractionRow.get("session_id"));
+    assertThat(twoDistractionData.path("focusScore").asInt())
+        .isEqualTo(((Number) twoDistractionRow.get("focus_score")).intValue());
+    assertThat(twoDistractionData.path("otherDistraction").isNull()).isTrue();
+    assertThat(twoDistractionData.path("note").isNull()).isTrue();
+    assertThat(twoDistractionRow.get("other_distraction")).isNull();
+    assertThat(twoDistractionRow.get("note")).isNull();
+    assertThat(fetchDistractionCodes(twoDistractionRecordIdA))
+        .containsExactlyInAnyOrder("SMARTPHONE_SNS", "FATIGUE");
+
+    JsonNode noDistractionData =
+        objectMapper.readTree(noDistractionResult.getResponse().getContentAsString()).path("data");
+    Map<String, Object> noDistractionRow = fetchReflectionRow(noDistractionRecordIdA);
+    assertThat(noDistractionData.path("sessionId").asText())
+        .isEqualTo(noDistractionRow.get("session_id"));
+    assertThat(noDistractionData.path("otherDistraction").isNull()).isTrue();
+    assertThat(noDistractionData.path("note").isNull()).isTrue();
+    assertThat(noDistractionRow.get("other_distraction")).isNull();
+    assertThat(noDistractionRow.get("note")).isNull();
+    assertThat(fetchDistractionCodes(noDistractionRecordIdA)).isEmpty();
+
+    assertThat(fetchReflectionRow(controlRecordIdB)).isEqualTo(controlReflectionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM focus_session_outbox", Integer.class))
+        .isEqualTo(outboxCountBefore);
+  }
+
   private long postReflection(
       TestAccount account, String sessionId, Map<String, Object> requestBody) throws Exception {
     MvcResult result =
