@@ -22,6 +22,7 @@ import com.tomo.focus.entity.FocusSession;
 import com.tomo.focus.entity.FocusSessionStatus;
 import com.tomo.focus.repository.FocusIntervalRepository;
 import com.tomo.focus.repository.FocusRoundRepository;
+import com.tomo.focus.repository.FocusSessionOutboxRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.FocusSessionOutboxClaimService;
 import com.tomo.focus.service.FocusSessionOutboxClaimService.FocusSessionOutboxClaim;
@@ -136,6 +137,7 @@ class FocusTimerQaIntegrationTest {
   @Autowired private LoginSessionRepository loginSessionRepository;
   @Autowired private TodoRepository todoRepository;
   @MockitoSpyBean private FocusSessionRepository focusSessionRepository;
+  @MockitoSpyBean private FocusSessionOutboxRepository outboxRepository;
   @Autowired private FocusRoundRepository focusRoundRepository;
   @Autowired private FocusIntervalRepository focusIntervalRepository;
   @Autowired private FocusSessionOutboxClaimService claimService;
@@ -164,7 +166,7 @@ class FocusTimerQaIntegrationTest {
 
   @AfterEach
   void cleanup() {
-    reset(outboxPublisher, redisClient, focusSessionRepository);
+    reset(outboxPublisher, redisClient, focusSessionRepository, outboxRepository);
     for (String userId : createdUserIds) {
       List<String> sessionIds =
           jdbcTemplate.queryForList(
@@ -5998,6 +6000,178 @@ class FocusTimerQaIntegrationTest {
     assertThat(redisHashA.get("event_version")).isEqualTo(Long.toString(pausedVersionA));
     assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsAfterPause);
     assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-29: Redis 반영 성공 후 Outbox 완료 기록 실패·타임아웃 재실행은 멱등하게 수렴하며 종료 세션을 부활시키지 않는다")
+  void replaysIdempotentlyAfterRedisSuccessAndOutboxCompletionFailureWithoutResurrectingEnded()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+
+    clock.set(BASE_NOW.plusSeconds(60));
+    updateSessionStatus(accountA, sessionIdA, "PAUSE");
+    Map<String, Object> pausedSessionA = fetchSessionRow(sessionIdA);
+    long pausedVersionA = ((Number) pausedSessionA.get("event_version")).longValue();
+    long pausedLastSeenMillisA = toEpochMillis(pausedSessionA.get("last_seen_at"));
+
+    doThrow(new DataAccessResourceFailureException("Outbox completion failure after Redis sync"))
+        .when(outboxRepository)
+        .markCompleted(any(), any(), any());
+
+    // when
+    runOutboxWorkerOnce();
+
+    // then
+    Map<Object, Object> hashAfterFirstAttempt =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(hashAfterFirstAttempt.get("last_seen_at"))
+        .isEqualTo(Long.toString(pausedLastSeenMillisA));
+    assertThat(hashAfterFirstAttempt.get("event_version")).isEqualTo(Long.toString(pausedVersionA));
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA))
+        .isEqualTo((double) (pausedLastSeenMillisA + 300_000L));
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA))
+        .isEqualTo((double) (pausedLastSeenMillisA + 90_000L));
+    Map<String, Object> failedSyncOutbox = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(failedSyncOutbox.get("status")).isEqualTo("PENDING");
+    assertThat(((Number) failedSyncOutbox.get("retry_count")).intValue()).isEqualTo(1);
+
+    // when
+    reset(outboxRepository);
+    clock.set(BASE_NOW.plusSeconds(65));
+    runOutboxWorkerOnce();
+
+    // then
+    assertThat(fetchOutboxDetailRow(sessionIdA, pausedVersionA).get("status"))
+        .isEqualTo("COMPLETED");
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA)))
+        .isEqualTo(hashAfterFirstAttempt);
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(120));
+    updateSessionStatus(accountA, sessionIdA, "STOP");
+    Map<String, Object> stoppedSessionA = fetchSessionRow(sessionIdA);
+    long stoppedVersionA = ((Number) stoppedSessionA.get("event_version")).longValue();
+
+    doThrow(new DataAccessResourceFailureException("Network timeout after Redis delete"))
+        .when(outboxRepository)
+        .markCompleted(any(), any(), any());
+    runOutboxWorkerOnce();
+
+    // then
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEmpty();
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForValue().get(versionKey(sessionIdA)))
+        .isEqualTo(Long.toString(stoppedVersionA));
+    assertThat(fetchOutboxDetailRow(sessionIdA, stoppedVersionA).get("status"))
+        .isEqualTo("PENDING");
+
+    // when
+    reset(outboxRepository);
+    clock.set(BASE_NOW.plusSeconds(125));
+    runOutboxWorkerOnce();
+    boolean staleResurrectApplied =
+        redisClient.syncSession(
+            sessionIdA, accountA.userId(), pausedLastSeenMillisA, Long.toString(pausedVersionA));
+
+    // then
+    assertThat(fetchOutboxDetailRow(sessionIdA, stoppedVersionA).get("status"))
+        .isEqualTo("COMPLETED");
+    assertThat(staleResurrectApplied).isFalse();
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEmpty();
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB))).isEqualTo(beforeRedisHashB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-29: Lua 스크립트는 Hash·두 ZSET·버전 키를 원자적으로 갱신·삭제하고 BIGINT 정밀도와 세션 키의 Cluster 동일 슬롯을 보존한다")
+  void preservesLuaAtomicityBigintPrecisionAndSessionKeyClusterSlot() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    long t1 = BASE_NOW.plusSeconds(10).toEpochMilli();
+    long t2 = BASE_NOW.plusSeconds(20).toEpochMilli();
+    String bigintLow = "9007199254740992";
+    String bigintHigh = "9007199254740993";
+    String bigintMax = Long.toString(Long.MAX_VALUE);
+
+    // when
+    boolean syncedHigh = redisClient.syncSession(sessionIdA, accountA.userId(), t2, bigintHigh);
+    boolean rejectedLow = redisClient.syncSession(sessionIdA, accountA.userId(), t1, bigintLow);
+    boolean idempotentHigh = redisClient.syncSession(sessionIdA, accountA.userId(), t2, bigintHigh);
+
+    // then
+    assertThat(syncedHigh).isTrue();
+    assertThat(rejectedLow).isFalse();
+    assertThat(idempotentHigh).isTrue();
+    Map<Object, Object> hashAfterHigh = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(hashAfterHigh.get("last_seen_at")).isEqualTo(Long.toString(t2));
+    assertThat(hashAfterHigh.get("recovery_deadline_at")).isEqualTo(Long.toString(t2 + 300_000L));
+    assertThat(hashAfterHigh.get("event_version")).isEqualTo(bigintHigh);
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA))
+        .isEqualTo((double) (t2 + 300_000L));
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA))
+        .isEqualTo((double) (t2 + 90_000L));
+    assertThat(redisTemplate.opsForValue().get(versionKey(sessionIdA))).isEqualTo(bigintHigh);
+
+    // when
+    boolean deletedMax = redisClient.deleteSession(sessionIdA, bigintMax);
+    boolean rejectedAfterDelete =
+        redisClient.syncSession(sessionIdA, accountA.userId(), t2, bigintHigh);
+    int hashKeySlot = computeRedisClusterSlot(hashKey(sessionIdA));
+    int versionKeySlot = computeRedisClusterSlot(versionKey(sessionIdA));
+
+    // then
+    assertThat(deletedMax).isTrue();
+    assertThat(rejectedAfterDelete).isFalse();
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEmpty();
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForValue().get(versionKey(sessionIdA))).isEqualTo(bigintMax);
+    assertThat(hashKeySlot).isEqualTo(versionKeySlot);
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
+  private static int computeRedisClusterSlot(String key) {
+    int start = key.indexOf('{');
+    String target = key;
+    if (start >= 0) {
+      int end = key.indexOf('}', start + 1);
+      if (end > start + 1) {
+        target = key.substring(start + 1, end);
+      }
+    }
+    int crc = 0;
+    byte[] bytes = target.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    for (byte value : bytes) {
+      crc ^= (value & 0xFF) << 8;
+      for (int bit = 0; bit < 8; bit++) {
+        if ((crc & 0x8000) != 0) {
+          crc = ((crc << 1) ^ 0x1021) & 0xFFFF;
+        } else {
+          crc = (crc << 1) & 0xFFFF;
+        }
+      }
+    }
+    return crc % 16384;
   }
 
   private Callable<StartOutcome> concurrentStatusTask(
