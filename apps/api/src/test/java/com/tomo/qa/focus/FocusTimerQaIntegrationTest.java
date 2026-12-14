@@ -2952,6 +2952,268 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-01: 마지막 기본 회차 종료 직전·정각·직후 active GET 조회 시 정각부터 AWAITING_EXTENSION으로 자동 전환되고 열린 구간 0개·추가 휴식 없음을 유지한다")
+  void transitionsToAwaitingExtensionAtAndAfterLastDefaultRoundBoundaryViaActiveGet()
+      throws Exception {
+    // given
+    TestAccount accountExact = createActiveAccount();
+    TestAccount accountAfter = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String exactSessionId = startSession(accountExact, 1, 1, 2, null);
+    String afterSessionId = startSession(accountAfter, 1, 1, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    for (long elapsed : List.of(30L, 60L, 90L, 120L, 150L)) {
+      clock.set(BASE_NOW.plusSeconds(elapsed));
+      mockMvc
+          .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExact)))
+          .andExpect(status().isOk());
+      mockMvc
+          .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountAfter)))
+          .andExpect(status().isOk());
+    }
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(179));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExact)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.session.currentCycle").value(2))
+        .andExpect(jsonPath("$.data.session.remainingCycles").value(1))
+        .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1))
+        .andExpect(
+            jsonPath("$.data.session.phaseEndsAt").value(BASE_NOW.plusSeconds(180).toString()));
+
+    Instant exactBoundary = BASE_NOW.plusSeconds(180);
+    clock.set(exactBoundary);
+    MvcResult exactResult =
+        mockMvc
+            .perform(
+                get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExact)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.session.sessionId").value(exactSessionId))
+            .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"))
+            .andExpect(jsonPath("$.data.session.currentCycle").value(2))
+            .andExpect(jsonPath("$.data.session.totalCycles").value(2))
+            .andExpect(jsonPath("$.data.session.remainingCycles").value(0))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(0))
+            .andReturn();
+
+    Instant afterBoundary = BASE_NOW.plusSeconds(181);
+    clock.set(afterBoundary);
+    MvcResult afterResult =
+        mockMvc
+            .perform(
+                get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountAfter)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.session.sessionId").value(afterSessionId))
+            .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"))
+            .andExpect(jsonPath("$.data.session.currentCycle").value(2))
+            .andExpect(jsonPath("$.data.session.totalCycles").value(2))
+            .andExpect(jsonPath("$.data.session.remainingCycles").value(0))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(0))
+            .andReturn();
+    drainOutbox();
+
+    // then
+    JsonNode exactSessionNode =
+        objectMapper
+            .readTree(exactResult.getResponse().getContentAsString())
+            .path("data")
+            .path("session");
+    JsonNode afterSessionNode =
+        objectMapper
+            .readTree(afterResult.getResponse().getContentAsString())
+            .path("data")
+            .path("session");
+    assertThat(exactSessionNode.path("phaseEndsAt").isNull()).isTrue();
+    assertThat(afterSessionNode.path("phaseEndsAt").isNull()).isTrue();
+
+    for (String sessionId : List.of(exactSessionId, afterSessionId)) {
+      List<Map<String, Object>> rounds = fetchRoundRows(sessionId);
+      List<Map<String, Object>> intervals = fetchIntervalRows(sessionId);
+      assertThat(rounds).hasSize(2);
+      assertThat(toEpochMillis(rounds.get(1).get("focus_completed_at")))
+          .isEqualTo(exactBoundary.toEpochMilli());
+      assertThat(intervals.stream().filter(row -> row.get("ended_at") == null).count())
+          .isEqualTo(0L);
+      long round2Id = ((Number) rounds.get(1).get("round_id")).longValue();
+      assertThat(
+              intervals.stream()
+                  .filter(
+                      row ->
+                          ((Number) row.get("round_id")).longValue() == round2Id
+                              && "BREAK".equals(row.get("kind")))
+                  .count())
+          .isEqualTo(0L);
+    }
+
+    Map<String, Object> exactSessionRow = fetchSessionRow(exactSessionId);
+    assertThat(exactSessionRow.get("status")).isEqualTo("AWAITING_EXTENSION");
+    assertThat(redisTemplate.opsForHash().entries(hashKey(exactSessionId)).get("last_seen_at"))
+        .isEqualTo(Long.toString(exactBoundary.toEpochMilli()));
+    assertThat(redisTemplate.opsForHash().entries(hashKey(afterSessionId)).get("last_seen_at"))
+        .isEqualTo(Long.toString(afterBoundary.toEpochMilli()));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-01: 마지막 연장 집중 종료 직전·정각·직후 active GET 조회 시에도 추가 휴식 없이 AWAITING_EXTENSION으로 재전환되고 마지막 회차를 유지한다")
+  void transitionsBackToAwaitingExtensionAtAndAfterExtensionBoundaryViaActiveGet()
+      throws Exception {
+    // given
+    TestAccount accountExact = createActiveAccount();
+    TestAccount accountAfter = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String exactSessionId = startSession(accountExact, 1, 1, 1, null);
+    String afterSessionId = startSession(accountAfter, 1, 1, 1, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    clock.set(BASE_NOW.plusSeconds(30));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExact)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountAfter)))
+        .andExpect(status().isOk());
+
+    Instant baseCompletedAt = BASE_NOW.plusSeconds(60);
+    clock.set(baseCompletedAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExact)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountAfter)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"));
+
+    Instant extStart = BASE_NOW.plusSeconds(70);
+    clock.set(extStart);
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, exactSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountExact))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 1))))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, afterSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountAfter))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 1))))
+        .andExpect(status().isOk());
+
+    clock.set(extStart.plusSeconds(30));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExact)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountAfter)))
+        .andExpect(status().isOk());
+
+    // when
+    clock.set(extStart.plusSeconds(59));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExact)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.session.currentCycle").value(1))
+        .andExpect(jsonPath("$.data.session.remainingCycles").value(0))
+        .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1))
+        .andExpect(
+            jsonPath("$.data.session.phaseEndsAt").value(extStart.plusSeconds(60).toString()));
+
+    Instant extEndExact = extStart.plusSeconds(60);
+    clock.set(extEndExact);
+    MvcResult exactResult =
+        mockMvc
+            .perform(
+                get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExact)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"))
+            .andExpect(jsonPath("$.data.session.currentCycle").value(1))
+            .andExpect(jsonPath("$.data.session.totalCycles").value(1))
+            .andExpect(jsonPath("$.data.session.remainingCycles").value(0))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(0))
+            .andReturn();
+
+    Instant extEndAfter = extStart.plusSeconds(61);
+    clock.set(extEndAfter);
+    MvcResult afterResult =
+        mockMvc
+            .perform(
+                get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountAfter)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"))
+            .andExpect(jsonPath("$.data.session.currentCycle").value(1))
+            .andExpect(jsonPath("$.data.session.totalCycles").value(1))
+            .andExpect(jsonPath("$.data.session.remainingCycles").value(0))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(0))
+            .andReturn();
+    drainOutbox();
+
+    // then
+    assertThat(
+            objectMapper
+                .readTree(exactResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .path("phaseEndsAt")
+                .isNull())
+        .isTrue();
+    assertThat(
+            objectMapper
+                .readTree(afterResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .path("phaseEndsAt")
+                .isNull())
+        .isTrue();
+
+    for (String sessionId : List.of(exactSessionId, afterSessionId)) {
+      List<Map<String, Object>> rounds = fetchRoundRows(sessionId);
+      List<Map<String, Object>> intervals = fetchIntervalRows(sessionId);
+      assertThat(rounds).hasSize(1);
+      assertThat(((Number) rounds.get(0).get("planned_focus_seconds")).intValue()).isEqualTo(120);
+      assertThat(toEpochMillis(rounds.get(0).get("focus_completed_at")))
+          .isEqualTo(baseCompletedAt.toEpochMilli());
+      assertThat(intervals.stream().filter(row -> row.get("ended_at") == null).count())
+          .isEqualTo(0L);
+      assertThat(intervals.stream().filter(row -> "BREAK".equals(row.get("kind"))).count())
+          .isEqualTo(0L);
+    }
+
+    assertThat(redisTemplate.opsForHash().entries(hashKey(exactSessionId)).get("last_seen_at"))
+        .isEqualTo(Long.toString(extEndExact.toEpochMilli()));
+    assertThat(redisTemplate.opsForHash().entries(hashKey(afterSessionId)).get("last_seen_at"))
+        .isEqualTo(Long.toString(extEndAfter.toEpochMilli()));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
   private String saveEndedSessionFixture(
       String userId,
       Long todoId,
