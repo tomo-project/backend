@@ -5816,6 +5816,190 @@ class FocusTimerQaIntegrationTest {
         .andExpect(jsonPath("$.data.summary.focusSeconds").value(120));
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-28: Outbox 선점은 최대 50건·30초 lease 조건부 UPDATE로 동작하며 두 작업자 동시 선점 시 중복 없이 1건만 선점한다")
+  void claimsBatchUpTo50WithConditionalUpdateAndPreventsDuplicateConcurrentClaim()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+
+    LocalDateTime baseUtc = LocalDateTime.ofInstant(BASE_NOW, ZoneOffset.UTC);
+    String payloadA =
+        objectMapper.writeValueAsString(
+            Map.of(
+                "usersId",
+                accountA.userId(),
+                "lastSeenAtEpochMillis",
+                BASE_NOW.toEpochMilli(),
+                "eventVersion",
+                "1"));
+    for (int index = 0; index < 55; index++) {
+      jdbcTemplate.update(
+          "INSERT INTO focus_session_outbox "
+              + "(session_id, event_type, event_version, payload, status, retry_count, "
+              + "next_retry_at, created_at, updated_at) "
+              + "VALUES (?, 'SYNC_SESSION', ?, ?, 'PENDING', 0, ?, ?, ?)",
+          sessionIdA,
+          1000L + index,
+          payloadA,
+          Timestamp.valueOf(baseUtc),
+          Timestamp.valueOf(baseUtc),
+          Timestamp.valueOf(baseUtc));
+    }
+
+    // when
+    List<FocusSessionOutboxClaim> firstBatch = claimService.claimBatch();
+    List<FocusSessionOutboxClaim> secondBatch = claimService.claimBatch();
+
+    // then
+    assertThat(firstBatch).hasSize(50);
+    assertThat(secondBatch).hasSize(5);
+    Map<String, Object> sampleClaimedRow =
+        jdbcTemplate.queryForMap(
+            "SELECT status, claim_token, lease_until FROM focus_session_outbox WHERE outbox_id = ?",
+            firstBatch.get(0).outboxId());
+    assertThat(sampleClaimedRow.get("status")).isEqualTo("PROCESSING");
+    assertThat(sampleClaimedRow.get("claim_token")).isEqualTo(firstBatch.get(0).claimToken());
+    assertThat(toEpochMillis(sampleClaimedRow.get("lease_until")))
+        .isEqualTo(BASE_NOW.plusSeconds(30).toEpochMilli());
+
+    jdbcTemplate.update(
+        "DELETE FROM focus_session_outbox WHERE session_id = ? AND event_version >= 1000",
+        sessionIdA);
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(60));
+    updateSessionStatus(accountA, sessionIdA, "PAUSE");
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    CountDownLatch startLatch = new CountDownLatch(1);
+    try {
+      Callable<List<FocusSessionOutboxClaim>> workerTask =
+          () -> {
+            assertThat(startLatch.await(10, TimeUnit.SECONDS)).isTrue();
+            return claimService.claimBatch();
+          };
+      Future<List<FocusSessionOutboxClaim>> future1 = executor.submit(workerTask);
+      Future<List<FocusSessionOutboxClaim>> future2 = executor.submit(workerTask);
+      startLatch.countDown();
+      List<FocusSessionOutboxClaim> claims1 = future1.get(15, TimeUnit.SECONDS);
+      List<FocusSessionOutboxClaim> claims2 = future2.get(15, TimeUnit.SECONDS);
+
+      // then
+      List<FocusSessionOutboxClaim> combined = new ArrayList<>();
+      combined.addAll(claims1);
+      combined.addAll(claims2);
+      assertThat(combined).hasSize(1);
+      assertThat(Math.min(claims1.size(), claims2.size())).isZero();
+
+      deliveryService.deliver(combined.get(0));
+      Map<String, Object> pausedSessionA = fetchSessionRow(sessionIdA);
+      long pausedVersionA = ((Number) pausedSessionA.get("event_version")).longValue();
+      long pausedLastSeenMillisA = toEpochMillis(pausedSessionA.get("last_seen_at"));
+      assertThat(fetchOutboxDetailRow(sessionIdA, pausedVersionA).get("status"))
+          .isEqualTo("COMPLETED");
+      Map<Object, Object> redisHashA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+      assertThat(redisHashA.get("last_seen_at")).isEqualTo(Long.toString(pausedLastSeenMillisA));
+      assertThat(redisHashA.get("event_version")).isEqualTo(Long.toString(pausedVersionA));
+      assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB)))
+          .isEqualTo(beforeRedisHashB);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-28: PROCESSING 프로세스 종료 후 30초 lease 만료 시 새 claim_token으로 재선점하고 이전 토큰의 완료·실패 기록은 무시한다")
+  void reclaimsAfter30SecondLeaseAndIgnoresStaleClaimTokenCompletionAndFailure() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Instant pauseAt = BASE_NOW.plusSeconds(60);
+    clock.set(pauseAt);
+    updateSessionStatus(accountA, sessionIdA, "PAUSE");
+
+    Map<String, Object> pausedSessionA = fetchSessionRow(sessionIdA);
+    long pausedVersionA = ((Number) pausedSessionA.get("event_version")).longValue();
+    long pausedLastSeenMillisA = toEpochMillis(pausedSessionA.get("last_seen_at"));
+    List<Map<String, Object>> intervalsAfterPause = fetchIntervalRows(sessionIdA);
+
+    // when
+    List<FocusSessionOutboxClaim> crashedWorkerClaims = claimService.claimBatch();
+    assertThat(crashedWorkerClaims).hasSize(1);
+    FocusSessionOutboxClaim staleClaim = crashedWorkerClaims.get(0);
+
+    clock.set(pauseAt.plusMillis(29_999L));
+    List<FocusSessionOutboxClaim> beforeLeaseExpiryClaims = claimService.claimBatch();
+
+    // then
+    assertThat(beforeLeaseExpiryClaims).isEmpty();
+    Map<String, Object> stillLockedRow = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(stillLockedRow.get("status")).isEqualTo("PROCESSING");
+    assertThat(stillLockedRow.get("claim_token")).isEqualTo(staleClaim.claimToken());
+    assertThat(toEpochMillis(stillLockedRow.get("lease_until")))
+        .isEqualTo(pauseAt.plusSeconds(30).toEpochMilli());
+
+    // when
+    Instant reclaimAt = pauseAt.plusSeconds(30);
+    clock.set(reclaimAt);
+    List<FocusSessionOutboxClaim> reclaimedClaims = claimService.claimBatch();
+
+    // then
+    assertThat(reclaimedClaims).hasSize(1);
+    FocusSessionOutboxClaim freshClaim = reclaimedClaims.get(0);
+    assertThat(freshClaim.outboxId()).isEqualTo(staleClaim.outboxId());
+    assertThat(freshClaim.claimToken()).isNotEqualTo(staleClaim.claimToken());
+    Map<String, Object> reclaimedRow = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(reclaimedRow.get("status")).isEqualTo("PROCESSING");
+    assertThat(reclaimedRow.get("claim_token")).isEqualTo(freshClaim.claimToken());
+    assertThat(toEpochMillis(reclaimedRow.get("lease_until")))
+        .isEqualTo(reclaimAt.plusSeconds(30).toEpochMilli());
+
+    // when
+    deliveryService.deliver(staleClaim);
+    retryService.recordFailure(staleClaim, "StaleWorkerTimeout");
+
+    // then
+    Map<String, Object> afterStaleAttempts = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(afterStaleAttempts.get("status")).isEqualTo("PROCESSING");
+    assertThat(afterStaleAttempts.get("claim_token")).isEqualTo(freshClaim.claimToken());
+    assertThat(((Number) afterStaleAttempts.get("retry_count")).intValue()).isZero();
+    assertThat(afterStaleAttempts.get("last_error")).isNull();
+    assertThat(afterStaleAttempts.get("processed_at")).isNull();
+
+    // when
+    deliveryService.deliver(freshClaim);
+
+    // then
+    Map<String, Object> completedRow = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(completedRow.get("status")).isEqualTo("COMPLETED");
+    assertThat(completedRow.get("claim_token")).isNull();
+    assertThat(completedRow.get("processed_at")).isNotNull();
+    Map<Object, Object> redisHashA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(redisHashA.get("last_seen_at")).isEqualTo(Long.toString(pausedLastSeenMillisA));
+    assertThat(redisHashA.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(pausedLastSeenMillisA + 300_000L));
+    assertThat(redisHashA.get("event_version")).isEqualTo(Long.toString(pausedVersionA));
+    assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsAfterPause);
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
   private Callable<StartOutcome> concurrentStatusTask(
       CountDownLatch startLatch, TestAccount account, String sessionId, String action) {
     return () -> {
