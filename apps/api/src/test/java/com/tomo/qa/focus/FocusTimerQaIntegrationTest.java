@@ -583,6 +583,213 @@ class FocusTimerQaIntegrationTest {
     assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-20-1: todoId 생략으로 집중 세션을 시작하면 FOCUSING·첫 회차·열린 FOCUS 구간 1개와 접속·version·Outbox를 원자 저장하고 Redis로 수렴한다")
+  void startsFocusSessionWithoutTodoIdAndConvergesOutboxToRedis() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String controlSessionIdB = startSession(accountB, 30, 5, 2, null);
+    drainOutbox();
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant t0 = BASE_NOW.plus(Duration.ofSeconds(15));
+    clock.set(t0);
+
+    // when
+    MvcResult startResult =
+        mockMvc
+            .perform(
+                post(FOCUS_SESSIONS_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        objectMapper.writeValueAsString(
+                            Map.of("focusMinutes", 25, "breakMinutes", 5, "repeatCount", 4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").isString())
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    String sessionIdA =
+        objectMapper
+            .readTree(startResult.getResponse().getContentAsString())
+            .path("data")
+            .path("sessionId")
+            .asText();
+    Map<String, Object> sessionRowImmediately = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> roundRowsImmediately = fetchRoundRows(sessionIdA);
+    List<Map<String, Object>> intervalRowsImmediately = fetchIntervalRows(sessionIdA);
+    Map<String, Object> pendingOutboxImmediately = fetchOutboxRow(sessionIdA, 1L);
+
+    drainOutbox();
+
+    Map<String, Object> completedOutboxAfterDelivery = fetchOutboxRow(sessionIdA, 1L);
+    Map<Object, Object> redisHashAfterDelivery =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    String redisVersionAfterDelivery = redisTemplate.opsForValue().get(versionKey(sessionIdA));
+    Double recoveryScoreAfterDelivery =
+        redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA);
+    Double disconnectScoreAfterDelivery =
+        redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA);
+
+    // then
+    long expectedT0Millis = t0.toEpochMilli();
+    assertThat(sessionIdA).startsWith("session_");
+    assertThat(sessionRowImmediately.get("users_id")).isEqualTo(accountA.userId());
+    assertThat(sessionRowImmediately.get("todo_id")).isNull();
+    assertThat(sessionRowImmediately.get("status")).isEqualTo("FOCUSING");
+    assertThat(((Number) sessionRowImmediately.get("focus_seconds")).intValue()).isEqualTo(1500);
+    assertThat(((Number) sessionRowImmediately.get("break_seconds")).intValue()).isEqualTo(300);
+    assertThat(((Number) sessionRowImmediately.get("repeat_count")).intValue()).isEqualTo(4);
+    assertThat(toEpochMillis(sessionRowImmediately.get("started_at"))).isEqualTo(expectedT0Millis);
+    assertThat(toEpochMillis(sessionRowImmediately.get("last_seen_at")))
+        .isEqualTo(expectedT0Millis);
+    assertThat(((Number) sessionRowImmediately.get("event_version")).longValue()).isEqualTo(1L);
+
+    assertThat(roundRowsImmediately).hasSize(1);
+    Map<String, Object> firstRound = roundRowsImmediately.get(0);
+    assertThat(((Number) firstRound.get("round_no")).intValue()).isEqualTo(1);
+    assertThat(((Number) firstRound.get("planned_focus_seconds")).intValue()).isEqualTo(1500);
+    assertThat(((Number) firstRound.get("planned_break_seconds")).intValue()).isEqualTo(300);
+    assertThat(toEpochMillis(firstRound.get("started_at"))).isEqualTo(expectedT0Millis);
+    assertThat(firstRound.get("focus_completed_at")).isNull();
+    assertThat(firstRound.get("ended_at")).isNull();
+
+    assertThat(intervalRowsImmediately).hasSize(1);
+    Map<String, Object> firstInterval = intervalRowsImmediately.get(0);
+    assertThat(firstInterval.get("kind")).isEqualTo("FOCUS");
+    assertThat(toEpochMillis(firstInterval.get("started_at"))).isEqualTo(expectedT0Millis);
+    assertThat(firstInterval.get("ended_at")).isNull();
+
+    assertThat(pendingOutboxImmediately.get("event_type")).isEqualTo("SYNC_SESSION");
+    assertThat(pendingOutboxImmediately.get("status")).isEqualTo("PENDING");
+    JsonNode outboxPayload =
+        objectMapper.readTree(String.valueOf(pendingOutboxImmediately.get("payload")));
+    assertThat(outboxPayload.path("usersId").asText()).isEqualTo(accountA.userId());
+    assertThat(outboxPayload.path("lastSeenAtEpochMillis").asLong()).isEqualTo(expectedT0Millis);
+    assertThat(outboxPayload.path("eventVersion").asText()).isEqualTo("1");
+
+    assertThat(completedOutboxAfterDelivery.get("status")).isEqualTo("COMPLETED");
+    assertThat(completedOutboxAfterDelivery.get("processed_at")).isNotNull();
+    assertThat(redisVersionAfterDelivery).isEqualTo("1");
+    assertThat(redisHashAfterDelivery.get("users_id")).isEqualTo(accountA.userId());
+    assertThat(redisHashAfterDelivery.get("last_seen_at"))
+        .isEqualTo(Long.toString(expectedT0Millis));
+    assertThat(redisHashAfterDelivery.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(expectedT0Millis + 300_000L));
+    assertThat(redisHashAfterDelivery.get("event_version")).isEqualTo("1");
+    assertThat(recoveryScoreAfterDelivery).isEqualTo((double) (expectedT0Millis + 300_000L));
+    assertThat(disconnectScoreAfterDelivery).isEqualTo((double) (expectedT0Millis + 90_000L));
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-20-1: 본인 todoId를 포함해 집중 세션을 시작하면 To-do가 연결된 첫 회차·열린 FOCUS 구간과 Outbox를 원자 저장하고 Redis로 수렴한다")
+  void startsFocusSessionWithOwnTodoIdAndConvergesOutboxToRedis() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long todoIdA = createTodo(accountA.userId(), "알고리즘 복습");
+    String controlSessionIdB = startSession(accountB, 30, 5, 2, null);
+    drainOutbox();
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant t0 = BASE_NOW.plus(Duration.ofSeconds(20));
+    clock.set(t0);
+
+    // when
+    MvcResult startResult =
+        mockMvc
+            .perform(
+                post(FOCUS_SESSIONS_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        objectMapper.writeValueAsString(
+                            Map.of(
+                                "focusMinutes",
+                                25,
+                                "breakMinutes",
+                                5,
+                                "repeatCount",
+                                4,
+                                "todoId",
+                                todoIdA))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").isString())
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    String sessionIdA =
+        objectMapper
+            .readTree(startResult.getResponse().getContentAsString())
+            .path("data")
+            .path("sessionId")
+            .asText();
+    Map<String, Object> sessionRowImmediately = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> roundRowsImmediately = fetchRoundRows(sessionIdA);
+    List<Map<String, Object>> intervalRowsImmediately = fetchIntervalRows(sessionIdA);
+    Map<String, Object> pendingOutboxImmediately = fetchOutboxRow(sessionIdA, 1L);
+
+    drainOutbox();
+
+    Map<String, Object> completedOutboxAfterDelivery = fetchOutboxRow(sessionIdA, 1L);
+    Map<Object, Object> redisHashAfterDelivery =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    String redisVersionAfterDelivery = redisTemplate.opsForValue().get(versionKey(sessionIdA));
+
+    // then
+    long expectedT0Millis = t0.toEpochMilli();
+    assertThat(sessionIdA).startsWith("session_");
+    assertThat(sessionRowImmediately.get("users_id")).isEqualTo(accountA.userId());
+    assertThat(((Number) sessionRowImmediately.get("todo_id")).longValue()).isEqualTo(todoIdA);
+    assertThat(sessionRowImmediately.get("status")).isEqualTo("FOCUSING");
+    assertThat(((Number) sessionRowImmediately.get("focus_seconds")).intValue()).isEqualTo(1500);
+    assertThat(((Number) sessionRowImmediately.get("break_seconds")).intValue()).isEqualTo(300);
+    assertThat(((Number) sessionRowImmediately.get("repeat_count")).intValue()).isEqualTo(4);
+    assertThat(toEpochMillis(sessionRowImmediately.get("started_at"))).isEqualTo(expectedT0Millis);
+    assertThat(toEpochMillis(sessionRowImmediately.get("last_seen_at")))
+        .isEqualTo(expectedT0Millis);
+    assertThat(((Number) sessionRowImmediately.get("event_version")).longValue()).isEqualTo(1L);
+
+    assertThat(roundRowsImmediately).hasSize(1);
+    assertThat(((Number) roundRowsImmediately.get(0).get("round_no")).intValue()).isEqualTo(1);
+    assertThat(roundRowsImmediately.get(0).get("focus_completed_at")).isNull();
+    assertThat(roundRowsImmediately.get(0).get("ended_at")).isNull();
+
+    assertThat(intervalRowsImmediately).hasSize(1);
+    assertThat(intervalRowsImmediately.get(0).get("kind")).isEqualTo("FOCUS");
+    assertThat(intervalRowsImmediately.get(0).get("ended_at")).isNull();
+
+    assertThat(pendingOutboxImmediately.get("event_type")).isEqualTo("SYNC_SESSION");
+    assertThat(pendingOutboxImmediately.get("status")).isEqualTo("PENDING");
+    assertThat(completedOutboxAfterDelivery.get("status")).isEqualTo("COMPLETED");
+    assertThat(redisVersionAfterDelivery).isEqualTo("1");
+    assertThat(redisHashAfterDelivery.get("users_id")).isEqualTo(accountA.userId());
+    assertThat(redisHashAfterDelivery.get("last_seen_at"))
+        .isEqualTo(Long.toString(expectedT0Millis));
+    assertThat(redisHashAfterDelivery.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(expectedT0Millis + 300_000L));
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
   private void updateSessionStatus(TestAccount account, String sessionId, String action)
       throws Exception {
     mockMvc
