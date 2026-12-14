@@ -135,7 +135,7 @@ class FocusTimerQaIntegrationTest {
   @Autowired private UserRepository userRepository;
   @Autowired private LoginSessionRepository loginSessionRepository;
   @Autowired private TodoRepository todoRepository;
-  @Autowired private FocusSessionRepository focusSessionRepository;
+  @MockitoSpyBean private FocusSessionRepository focusSessionRepository;
   @Autowired private FocusRoundRepository focusRoundRepository;
   @Autowired private FocusIntervalRepository focusIntervalRepository;
   @Autowired private FocusSessionOutboxClaimService claimService;
@@ -164,7 +164,7 @@ class FocusTimerQaIntegrationTest {
 
   @AfterEach
   void cleanup() {
-    reset(outboxPublisher, redisClient);
+    reset(outboxPublisher, redisClient, focusSessionRepository);
     for (String userId : createdUserIds) {
       List<String> sessionIds =
           jdbcTemplate.queryForList(
@@ -5540,6 +5540,280 @@ class FocusTimerQaIntegrationTest {
     } finally {
       executor.shutdownNow();
     }
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-27: Redis Hash·ZSET·전체 키 유실과 오래된 AOF에서도 MySQL 원본 기한·버전으로 재구축하며 기한을 임의 연장하지 않는다")
+  void rebuildsRedisFromMysqlTruthAfterKeyLossOrStaleAofWithoutExtendingDeadline()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionA = fetchSessionRow(sessionIdA);
+    long originalLastSeenMillisA = toEpochMillis(beforeSessionA.get("last_seen_at"));
+    long originalEventVersionA = ((Number) beforeSessionA.get("event_version")).longValue();
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+
+    // when
+    redisTemplate.delete(hashKey(sessionIdA));
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEmpty();
+    clock.set(BASE_NOW.plusSeconds(40));
+    boolean rebuiltAfterHashLoss =
+        redisClient.syncSession(
+            sessionIdA,
+            accountA.userId(),
+            originalLastSeenMillisA,
+            Long.toString(originalEventVersionA));
+
+    // then
+    assertThat(rebuiltAfterHashLoss).isTrue();
+    Map<Object, Object> rebuiltHashAfterHashLoss =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(rebuiltHashAfterHashLoss.get("last_seen_at"))
+        .isEqualTo(Long.toString(originalLastSeenMillisA));
+    assertThat(rebuiltHashAfterHashLoss.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(originalLastSeenMillisA + 300_000L));
+    assertThat(rebuiltHashAfterHashLoss.get("event_version"))
+        .isEqualTo(Long.toString(originalEventVersionA));
+
+    // when
+    redisTemplate.opsForZSet().remove(RECOVERY_DEADLINES, sessionIdA);
+    redisTemplate.opsForZSet().remove(DISCONNECT_DEADLINES, sessionIdA);
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+    boolean rebuiltAfterZsetLoss =
+        redisClient.syncSession(
+            sessionIdA,
+            accountA.userId(),
+            originalLastSeenMillisA,
+            Long.toString(originalEventVersionA));
+
+    // then
+    assertThat(rebuiltAfterZsetLoss).isTrue();
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA))
+        .isEqualTo((double) (originalLastSeenMillisA + 300_000L));
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA))
+        .isEqualTo((double) (originalLastSeenMillisA + 90_000L));
+    assertThat(toEpochMillis(fetchSessionRow(sessionIdA).get("last_seen_at")))
+        .isEqualTo(originalLastSeenMillisA);
+
+    // when
+    redisTemplate.delete(List.of(hashKey(sessionIdA), versionKey(sessionIdA)));
+    redisTemplate.opsForZSet().remove(RECOVERY_DEADLINES, sessionIdA);
+    redisTemplate.opsForZSet().remove(DISCONNECT_DEADLINES, sessionIdA);
+    clock.set(BASE_NOW.plusSeconds(60));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA))
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"));
+    drainOutbox();
+
+    // then
+    Map<String, Object> afterFullLossSessionA = fetchSessionRow(sessionIdA);
+    long updatedLastSeenMillisA = toEpochMillis(afterFullLossSessionA.get("last_seen_at"));
+    long updatedEventVersionA = ((Number) afterFullLossSessionA.get("event_version")).longValue();
+    assertThat(updatedLastSeenMillisA).isEqualTo(BASE_NOW.plusSeconds(60).toEpochMilli());
+    Map<Object, Object> rebuiltHashAfterFullLoss =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(rebuiltHashAfterFullLoss.get("last_seen_at"))
+        .isEqualTo(Long.toString(updatedLastSeenMillisA));
+    assertThat(rebuiltHashAfterFullLoss.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(updatedLastSeenMillisA + 300_000L));
+    assertThat(rebuiltHashAfterFullLoss.get("event_version"))
+        .isEqualTo(Long.toString(updatedEventVersionA));
+
+    // when
+    redisTemplate.opsForValue().set(versionKey(sessionIdA), "1");
+    redisTemplate
+        .opsForHash()
+        .put(hashKey(sessionIdA), "last_seen_at", Long.toString(originalLastSeenMillisA));
+    redisTemplate
+        .opsForHash()
+        .put(
+            hashKey(sessionIdA),
+            "recovery_deadline_at",
+            Long.toString(originalLastSeenMillisA + 300_000L));
+    redisTemplate.opsForHash().put(hashKey(sessionIdA), "event_version", "1");
+    redisTemplate
+        .opsForZSet()
+        .add(RECOVERY_DEADLINES, sessionIdA, originalLastSeenMillisA + 300_000L);
+    boolean rebuiltOverStaleAof =
+        redisClient.syncSession(
+            sessionIdA,
+            accountA.userId(),
+            updatedLastSeenMillisA,
+            Long.toString(updatedEventVersionA));
+
+    // then
+    assertThat(rebuiltOverStaleAof).isTrue();
+    Map<Object, Object> afterStaleAofHash = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(afterStaleAofHash.get("last_seen_at"))
+        .isEqualTo(Long.toString(updatedLastSeenMillisA));
+    assertThat(afterStaleAofHash.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(updatedLastSeenMillisA + 300_000L));
+    assertThat(afterStaleAofHash.get("event_version"))
+        .isEqualTo(Long.toString(updatedEventVersionA));
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB))).isEqualTo(beforeRedisHashB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-27: Redis 전체 장애에서도 MySQL 커밋 API는 200 정상 처리되고 서버 재시작 후 만료된 lease Outbox와 활성 상태가 복구된다")
+  void keepsMysqlCommittedApiWorkingDuringRedisOutageAndRecoversAfterServerRestart()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    doThrow(new RedisConnectionFailureException("Redis total outage"))
+        .when(redisClient)
+        .syncSession(eq(sessionIdA), any(), anyLong(), any());
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(60));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.status").value("PAUSED"))
+        .andExpect(jsonPath("$.data.phaseRemainingSeconds").value(1440));
+    runOutboxWorkerOnce();
+
+    // then
+    Map<String, Object> pausedSessionA = fetchSessionRow(sessionIdA);
+    long pausedVersionA = ((Number) pausedSessionA.get("event_version")).longValue();
+    long pausedLastSeenMillisA = toEpochMillis(pausedSessionA.get("last_seen_at"));
+    assertThat(pausedSessionA.get("status")).isEqualTo("PAUSED");
+    Map<String, Object> failedOutbox = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(failedOutbox.get("status")).isEqualTo("PENDING");
+    assertThat(((Number) failedOutbox.get("retry_count")).intValue()).isEqualTo(1);
+
+    // when
+    reset(redisClient);
+    Instant restartAt = BASE_NOW.plusSeconds(120);
+    clock.set(restartAt);
+    jdbcTemplate.update(
+        "UPDATE focus_session_outbox SET status = 'PROCESSING', claim_token = 'crashed-node', "
+            + "lease_until = ?, next_retry_at = ? WHERE session_id = ? AND event_version = ?",
+        Timestamp.valueOf(LocalDateTime.ofInstant(restartAt.minusSeconds(1), ZoneOffset.UTC)),
+        Timestamp.valueOf(LocalDateTime.ofInstant(restartAt.minusSeconds(10), ZoneOffset.UTC)),
+        sessionIdA,
+        pausedVersionA);
+    runOutboxWorkerOnce();
+
+    // then
+    Map<String, Object> deliveredOutbox = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(deliveredOutbox.get("status")).isEqualTo("COMPLETED");
+    Map<Object, Object> recoveredHashA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(recoveredHashA.get("last_seen_at")).isEqualTo(Long.toString(pausedLastSeenMillisA));
+    assertThat(recoveredHashA.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(pausedLastSeenMillisA + 300_000L));
+    assertThat(recoveredHashA.get("event_version")).isEqualTo(Long.toString(pausedVersionA));
+
+    // when
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA))
+        .andExpect(jsonPath("$.data.session.status").value("PAUSED"))
+        .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1440))
+        .andExpect(jsonPath("$.data.session.phaseEndsAt").doesNotExist());
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-27: MySQL 접근 불가 시 500을 반환하고 정산을 보류하며 종료 기록 집계는 확정 구간만 사용하고 열린 구간을 추정 연장하지 않는다")
+  void returns500AndDefersSettlementOnMysqlOutageAndExcludesOpenIntervalsFromFinalRecords()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionA = fetchSessionRow(sessionIdA);
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    int beforeOutboxCountA = countOutboxRows(sessionIdA);
+
+    clock.set(BASE_NOW.plusSeconds(310));
+    doThrow(new DataAccessResourceFailureException("MySQL unavailable"))
+        .when(focusSessionRepository)
+        .findAllByUserIdAndStatusInForUpdate(eq(accountA.userId()), any());
+
+    // when
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+    // then
+    reset(focusSessionRepository);
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(beforeSessionA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(beforeOutboxCountA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEqualTo(beforeRedisHashA);
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+
+    // when
+    LocalDateTime startedUtc = LocalDateTime.ofInstant(BASE_NOW, ZoneOffset.UTC);
+    String damagedEndedSessionId =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            null,
+            FocusSessionStatus.STOPPED,
+            startedUtc,
+            startedUtc.plusSeconds(180),
+            120L);
+    List<Map<String, Object>> damagedRounds = fetchRoundRows(damagedEndedSessionId);
+    long roundId = ((Number) damagedRounds.get(0).get("round_id")).longValue();
+    focusIntervalRepository.saveAndFlush(
+        new FocusInterval(roundId, FocusIntervalKind.FOCUS, startedUtc.plusSeconds(120)));
+
+    // then
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, damagedEndedSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.totalFocusMinutes").value(2))
+        .andExpect(jsonPath("$.data.totalPausedMinutes").value(0))
+        .andExpect(jsonPath("$.data.totalBreakMinutes").value(0));
+
+    mockMvc
+        .perform(
+            get(STATISTICS_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .param("period", "DAY")
+                .param("date", "2026-10-13"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.summary.focusSeconds").value(120));
   }
 
   private Callable<StartOutcome> concurrentStatusTask(
