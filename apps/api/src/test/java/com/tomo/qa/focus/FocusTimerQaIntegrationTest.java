@@ -4588,6 +4588,216 @@ class FocusTimerQaIntegrationTest {
     }
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-11: 동시 PAUSE/PAUSE 및 STOP/STOP 요청은 각각 단일 200과 409 INVALID_FOCUS_SESSION_STATE로 직렬화되고 열린 구간 1개 이하·시간 중복 0을 유지한다")
+  void allowsSingleSuccessAndRejectsDuplicateOnConcurrentPausePauseAndStopStop() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountPause = createActiveAccount();
+    TestAccount accountStop = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String pauseSessionId = startSession(accountPause, 25, 5, 2, null);
+    String stopSessionId = startSession(accountStop, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    clock.set(BASE_NOW.plusSeconds(60));
+
+    // when
+    List<StartOutcome> pauseOutcomes =
+        runConcurrentStatusActions(accountPause, pauseSessionId, "PAUSE", "PAUSE");
+    List<StartOutcome> stopOutcomes =
+        runConcurrentStatusActions(accountStop, stopSessionId, "STOP", "STOP");
+    drainOutbox();
+
+    // then
+    assertThat(pauseOutcomes.stream().filter(outcome -> outcome.status() == 200).count())
+        .isEqualTo(1L);
+    assertThat(
+            pauseOutcomes.stream()
+                .filter(
+                    outcome ->
+                        outcome.status() == 409
+                            && "INVALID_FOCUS_SESSION_STATE".equals(outcome.errorCode()))
+                .count())
+        .isEqualTo(1L);
+
+    Map<String, Object> pauseSessionRow = fetchSessionRow(pauseSessionId);
+    List<Map<String, Object>> pauseIntervals = fetchIntervalRows(pauseSessionId);
+    assertThat(pauseSessionRow.get("status")).isEqualTo("PAUSED");
+    assertThat(((Number) pauseSessionRow.get("event_version")).longValue()).isEqualTo(2L);
+    assertThat(pauseIntervals.stream().filter(row -> row.get("ended_at") == null).count())
+        .isEqualTo(1L);
+    assertIntervalsNonOverlapping(pauseIntervals);
+    assertThat(redisTemplate.opsForValue().get(versionKey(pauseSessionId))).isEqualTo("2");
+
+    assertThat(stopOutcomes.stream().filter(outcome -> outcome.status() == 200).count())
+        .isEqualTo(1L);
+    assertThat(
+            stopOutcomes.stream()
+                .filter(
+                    outcome ->
+                        outcome.status() == 409
+                            && "INVALID_FOCUS_SESSION_STATE".equals(outcome.errorCode()))
+                .count())
+        .isEqualTo(1L);
+
+    Map<String, Object> stopSessionRow = fetchSessionRow(stopSessionId);
+    List<Map<String, Object>> stopIntervals = fetchIntervalRows(stopSessionId);
+    assertThat(stopSessionRow.get("status")).isEqualTo("STOPPED");
+    assertThat(((Number) stopSessionRow.get("event_version")).longValue()).isEqualTo(2L);
+    assertThat(stopIntervals.stream().filter(row -> row.get("ended_at") == null).count())
+        .isEqualTo(0L);
+    assertIntervalsNonOverlapping(stopIntervals);
+    assertThat(redisTemplate.hasKey(hashKey(stopSessionId))).isFalse();
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-11: PAUSE/STOP 조합은 잠금 순서가 PAUSE→STOP이면 200/200, STOP→PAUSE이면 200/409를 반환하고 동시 경합에서도 열린 구간 0·시간 중복 0·Redis 정리를 보장한다")
+  void verifiesPauseStopLockOrderOutcomesAndConcurrentConsistency() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountPauseFirst = createActiveAccount();
+    TestAccount accountStopFirst = createActiveAccount();
+    TestAccount accountRace = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String pauseFirstId = startSession(accountPauseFirst, 25, 5, 2, null);
+    String stopFirstId = startSession(accountStopFirst, 25, 5, 2, null);
+    String raceId = startSession(accountRace, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    clock.set(BASE_NOW.plusSeconds(60));
+
+    // when
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, pauseFirstId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountPauseFirst))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("PAUSED"));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, pauseFirstId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountPauseFirst))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "STOP"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.previousStatus").value("PAUSED"))
+        .andExpect(jsonPath("$.data.status").value("STOPPED"));
+
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, stopFirstId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountStopFirst))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "STOP"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("STOPPED"));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, stopFirstId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountStopFirst))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    List<StartOutcome> raceOutcomes =
+        runConcurrentStatusActions(accountRace, raceId, "PAUSE", "STOP");
+    drainOutbox();
+
+    // then
+    long raceSuccessCount =
+        raceOutcomes.stream().filter(outcome -> outcome.status() == 200).count();
+    long raceConflictCount =
+        raceOutcomes.stream()
+            .filter(
+                outcome ->
+                    outcome.status() == 409
+                        && "INVALID_FOCUS_SESSION_STATE".equals(outcome.errorCode()))
+            .count();
+    assertThat(
+            (raceSuccessCount == 2L && raceConflictCount == 0L)
+                || (raceSuccessCount == 1L && raceConflictCount == 1L))
+        .isTrue();
+
+    for (String endedId : List.of(pauseFirstId, stopFirstId, raceId)) {
+      List<Map<String, Object>> intervals = fetchIntervalRows(endedId);
+      assertThat(fetchSessionRow(endedId).get("status")).isEqualTo("STOPPED");
+      assertThat(intervals.stream().filter(row -> row.get("ended_at") == null).count())
+          .isEqualTo(0L);
+      assertIntervalsNonOverlapping(intervals);
+      assertThat(redisTemplate.hasKey(hashKey(endedId))).isFalse();
+    }
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  private List<StartOutcome> runConcurrentStatusActions(
+      TestAccount account, String sessionId, String action1, String action2) throws Exception {
+    CountDownLatch startLatch = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<StartOutcome> future1 =
+          executor.submit(concurrentStatusTask(startLatch, account, sessionId, action1));
+      Future<StartOutcome> future2 =
+          executor.submit(concurrentStatusTask(startLatch, account, sessionId, action2));
+      startLatch.countDown();
+      return List.of(future1.get(15, TimeUnit.SECONDS), future2.get(15, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private Callable<StartOutcome> concurrentStatusTask(
+      CountDownLatch startLatch, TestAccount account, String sessionId, String action) {
+    return () -> {
+      assertThat(startLatch.await(10, TimeUnit.SECONDS)).isTrue();
+      MvcResult result =
+          mockMvc
+              .perform(
+                  patch(STATUS_PATH, sessionId)
+                      .header(HttpHeaders.AUTHORIZATION, bearer(account))
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .content(objectMapper.writeValueAsString(Map.of("action", action))))
+              .andReturn();
+      int status = result.getResponse().getStatus();
+      JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+      return new StartOutcome(
+          status,
+          body.path("error").path("code").asText(null),
+          body.path("data").path("sessionId").asText(null));
+    };
+  }
+
+  private static void assertIntervalsNonOverlapping(List<Map<String, Object>> intervals) {
+    for (int index = 0; index < intervals.size() - 1; index++) {
+      Object currentEnded = intervals.get(index).get("ended_at");
+      Object nextStarted = intervals.get(index + 1).get("started_at");
+      assertThat(currentEnded).isNotNull();
+      assertThat(toEpochMillis(currentEnded)).isLessThanOrEqualTo(toEpochMillis(nextStarted));
+    }
+  }
+
   private void runOutboxWorkerOnce() {
     List<FocusSessionOutboxClaim> claims = claimService.claimBatch();
     for (FocusSessionOutboxClaim claim : claims) {
