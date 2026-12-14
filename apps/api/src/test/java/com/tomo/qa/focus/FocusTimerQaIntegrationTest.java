@@ -75,6 +75,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -127,6 +128,7 @@ class FocusTimerQaIntegrationTest {
   @Autowired private FocusSessionOutboxClaimService claimService;
   @Autowired private FocusSessionOutboxDeliveryService deliveryService;
   @Autowired private JdbcTemplate jdbcTemplate;
+  @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private StringRedisTemplate redisTemplate;
   @Autowired private QaClock clock;
 
@@ -3915,6 +3917,178 @@ class FocusTimerQaIntegrationTest {
 
     // then
     assertThat(actions).hasSize(4);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-07: 활성 4상태에서 last_seen+299000ms 및 +299999ms(300초 미만) 재접속 시 동일 세션을 복구하고 PAUSE/RESUME 없이 last_seen·Outbox·Redis를 갱신한다")
+  void recoversAllFourActiveStatesAt299000MsAnd299999MsWithoutPauseResumeSideEffects()
+      throws Exception {
+    // given
+    List<String> activeStates = List.of("FOCUSING", "PAUSED", "RESTING", "AWAITING_EXTENSION");
+    List<Long> offsetsMillis = List.of(299_000L, 299_999L);
+
+    // when
+    for (String targetState : activeStates) {
+      for (long offsetMillis : offsetsMillis) {
+        PreparedSessionFixture fixture =
+            "RESTING".equals(targetState)
+                ? prepareLongBreakRestingFixture()
+                : prepareActiveStateFixture(targetState);
+        TestAccount accountB = createActiveAccount();
+        String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+        drainOutbox();
+
+        Map<String, Object> sessionBeforeA = fetchSessionRow(fixture.sessionId());
+        List<Map<String, Object>> intervalsBeforeA = fetchIntervalRows(fixture.sessionId());
+        long versionBeforeA = ((Number) sessionBeforeA.get("event_version")).longValue();
+        long updatedAtBeforeA = toEpochMillis(sessionBeforeA.get("updated_at"));
+        Instant lastSeenBeforeA =
+            Instant.ofEpochMilli(toEpochMillis(sessionBeforeA.get("last_seen_at")));
+        Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+        Map<Object, Object> controlRedisBeforeB =
+            redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+        Instant reconnectAt = lastSeenBeforeA.plusMillis(offsetMillis);
+        clock.set(reconnectAt);
+
+        mockMvc
+            .perform(
+                get(ACTIVE_SESSION_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(fixture.account())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.serverTime").value(reconnectAt.toString()))
+            .andExpect(jsonPath("$.data.session.sessionId").value(fixture.sessionId()))
+            .andExpect(jsonPath("$.data.session.status").value(targetState));
+
+        drainOutbox();
+
+        Map<String, Object> sessionAfterA = fetchSessionRow(fixture.sessionId());
+        assertThat(sessionAfterA.get("status")).isEqualTo(targetState);
+        assertThat(toEpochMillis(sessionAfterA.get("last_seen_at")))
+            .isEqualTo(reconnectAt.toEpochMilli());
+        assertThat(toEpochMillis(sessionAfterA.get("updated_at"))).isEqualTo(updatedAtBeforeA);
+        assertThat(((Number) sessionAfterA.get("event_version")).longValue())
+            .isEqualTo(versionBeforeA + 1L);
+        assertThat(fetchIntervalRows(fixture.sessionId())).isEqualTo(intervalsBeforeA);
+        assertThat(fetchOutboxRow(fixture.sessionId(), versionBeforeA + 1L).get("status"))
+            .isEqualTo("COMPLETED");
+        Map<Object, Object> redisAfterA =
+            redisTemplate.opsForHash().entries(hashKey(fixture.sessionId()));
+        assertThat(redisAfterA.get("last_seen_at"))
+            .isEqualTo(Long.toString(reconnectAt.toEpochMilli()));
+        assertThat(redisAfterA.get("recovery_deadline_at"))
+            .isEqualTo(Long.toString(reconnectAt.toEpochMilli() + 300_000L));
+        assertThat(redisAfterA.get("event_version")).isEqualTo(Long.toString(versionBeforeA + 1L));
+        assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+        assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+            .isEqualTo(controlRedisBeforeB);
+      }
+    }
+
+    // then
+    assertThat(activeStates).hasSize(4);
+    assertThat(offsetsMillis).hasSize(2);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-07: 사용자 행 잠금 대기 후 실제 잠금 내부 시각이 last_seen+299999ms(300초 미만)이면 동일 세션을 복구하고 잠금 내부 시각으로 last_seen을 갱신한다")
+  void verifiesRecoveryDeadlineUsingInLockTimestampAfterRowLockWait() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> intervalsBeforeA = fetchIntervalRows(sessionIdA);
+    Instant lastSeenBeforeA =
+        Instant.ofEpochMilli(toEpochMillis(sessionBeforeA.get("last_seen_at")));
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant preLockTime = lastSeenBeforeA.plusMillis(299_000L);
+    Instant inLockTime = lastSeenBeforeA.plusMillis(299_999L);
+    clock.set(preLockTime);
+
+    CountDownLatch lockAcquired = new CountDownLatch(1);
+    CountDownLatch releaseLock = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+
+    // when
+    MvcResult activeResult;
+    try {
+      Future<?> lockHolder =
+          executor.submit(
+              () ->
+                  transactionTemplate.executeWithoutResult(
+                      status -> {
+                        jdbcTemplate.queryForObject(
+                            "SELECT users_id FROM users WHERE users_id = ? FOR UPDATE",
+                            String.class,
+                            accountA.userId());
+                        lockAcquired.countDown();
+                        try {
+                          assertThat(releaseLock.await(10, TimeUnit.SECONDS)).isTrue();
+                        } catch (InterruptedException interrupted) {
+                          Thread.currentThread().interrupt();
+                          throw new IllegalStateException(interrupted);
+                        }
+                      }));
+      assertThat(lockAcquired.await(10, TimeUnit.SECONDS)).isTrue();
+
+      Future<MvcResult> activeRequestFuture =
+          executor.submit(
+              () ->
+                  mockMvc
+                      .perform(
+                          get(ACTIVE_SESSION_PATH)
+                              .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+                      .andReturn());
+
+      Thread.sleep(200L);
+      clock.set(inLockTime);
+      releaseLock.countDown();
+
+      lockHolder.get(10, TimeUnit.SECONDS);
+      activeResult = activeRequestFuture.get(10, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+    drainOutbox();
+
+    // then
+    assertThat(activeResult.getResponse().getStatus()).isEqualTo(200);
+    JsonNode responseJson = objectMapper.readTree(activeResult.getResponse().getContentAsString());
+    assertThat(responseJson.path("data").path("serverTime").asText())
+        .isEqualTo(inLockTime.toString());
+    assertThat(responseJson.path("data").path("session").path("sessionId").asText())
+        .isEqualTo(sessionIdA);
+    assertThat(responseJson.path("data").path("session").path("status").asText())
+        .isEqualTo("FOCUSING");
+    Map<String, Object> sessionAfterA = fetchSessionRow(sessionIdA);
+    assertThat(toEpochMillis(sessionAfterA.get("last_seen_at")))
+        .isEqualTo(inLockTime.toEpochMilli());
+    assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsBeforeA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA)).get("last_seen_at"))
+        .isEqualTo(Long.toString(inLockTime.toEpochMilli()));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  private PreparedSessionFixture prepareLongBreakRestingFixture() throws Exception {
+    clock.set(BASE_NOW);
+    TestAccount account = createActiveAccount();
+    String sessionId = startSession(account, 1, 10, 2, null);
+    clock.set(BASE_NOW.plusSeconds(65));
+    fetchActiveSession(account);
+    return new PreparedSessionFixture(account, sessionId);
   }
 
   private String saveEndedSessionFixture(
