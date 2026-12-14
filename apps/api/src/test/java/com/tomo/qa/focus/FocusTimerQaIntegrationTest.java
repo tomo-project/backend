@@ -30,6 +30,7 @@ import com.tomo.focus.service.FocusSessionOutboxPublisher;
 import com.tomo.focus.service.FocusSessionOutboxRetryService;
 import com.tomo.focus.service.FocusSessionOutboxScheduler;
 import com.tomo.focus.service.FocusSessionRecoveryScheduler;
+import com.tomo.focus.service.FocusStatusCommandService;
 import com.tomo.integration.redis.FocusSessionRedisClient;
 import com.tomo.notification.service.NotificationScheduler;
 import com.tomo.todo.entity.Todo;
@@ -140,6 +141,7 @@ class FocusTimerQaIntegrationTest {
   @Autowired private FocusSessionOutboxClaimService claimService;
   @Autowired private FocusSessionOutboxDeliveryService deliveryService;
   @Autowired private FocusSessionOutboxRetryService retryService;
+  @Autowired private FocusStatusCommandService focusStatusCommandService;
   @MockitoSpyBean private FocusSessionOutboxPublisher outboxPublisher;
   @MockitoSpyBean private FocusSessionRedisClient redisClient;
   @Autowired private JdbcTemplate jdbcTemplate;
@@ -5175,6 +5177,178 @@ class FocusTimerQaIntegrationTest {
 
     assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA)).get("last_seen_at"))
         .isEqualTo(Long.toString(secondDelayedPollAt.toEpochMilli()));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-25: 90초 단절 경계(+89.999/+90.000/+90.001초)와 300초 복구 기한은 분리되며 +299.999초 재접속 시 복구·disconnected_at 해제되고 Redis 오류를 단절로 판단하지 않는다")
+  void separates90sDisconnectThresholdFrom300sRecoveryDeadlineAndClearsDisconnectMarkerOnRecovery()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountRedisErr = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String redisErrSessionId = startSession(accountRedisErr, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    long tL = BASE_NOW.toEpochMilli();
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA))
+        .isEqualTo((double) (tL + 90_000L));
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA))
+        .isEqualTo((double) (tL + 300_000L));
+    assertThat(
+            redisTemplate
+                .opsForZSet()
+                .rangeByScore(DISCONNECT_DEADLINES, Double.NEGATIVE_INFINITY, tL + 89_999L))
+        .doesNotContain(sessionIdA);
+    assertThat(
+            redisTemplate
+                .opsForZSet()
+                .rangeByScore(DISCONNECT_DEADLINES, Double.NEGATIVE_INFINITY, tL + 90_000L))
+        .contains(sessionIdA);
+    assertThat(
+            redisTemplate
+                .opsForZSet()
+                .rangeByScore(DISCONNECT_DEADLINES, Double.NEGATIVE_INFINITY, tL + 90_001L))
+        .contains(sessionIdA);
+
+    redisTemplate
+        .opsForHash()
+        .put(hashKey(sessionIdA), "disconnected_at", Long.toString(tL + 90_000L));
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA)).get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(tL + 300_000L));
+
+    // when
+    Instant recoverAt = BASE_NOW.plusMillis(299_999L);
+    clock.set(recoverAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA))
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"));
+    drainOutbox();
+
+    doThrow(new RedisConnectionFailureException("simulated redis error"))
+        .when(redisClient)
+        .syncSession(eq(redisErrSessionId), any(), anyLong(), any());
+    Instant redisErrPollAt = BASE_NOW.plusSeconds(100);
+    clock.set(redisErrPollAt);
+    mockMvc
+        .perform(
+            get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountRedisErr)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.session.sessionId").value(redisErrSessionId))
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"));
+    runOutboxWorkerOnce();
+
+    // then
+    Map<Object, Object> redisAfterRecovery =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(redisAfterRecovery).doesNotContainKey("disconnected_at");
+    assertThat(redisAfterRecovery.get("last_seen_at"))
+        .isEqualTo(Long.toString(recoverAt.toEpochMilli()));
+    assertThat(redisAfterRecovery.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(recoverAt.toEpochMilli() + 300_000L));
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA))
+        .isEqualTo((double) (recoverAt.toEpochMilli() + 90_000L));
+
+    assertThat(toEpochMillis(fetchSessionRow(redisErrSessionId).get("last_seen_at")))
+        .isEqualTo(redisErrPollAt.toEpochMilli());
+    assertThat(fetchSessionRow(redisErrSessionId).get("status")).isEqualTo("FOCUSING");
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-25: 90초 단절 표시나 스케줄러 5초 지연이 있어도 복구 기한은 tL+300초로 고정(390초 미연장)되어 +300.000초부터 만료·null을 반환한다")
+  void
+      expiresAt300sWithoutExtendingTo390sEvenWhenDisconnectedAtIsMarkedOrSchedulerIsDelayedBy5Seconds()
+          throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountApi = createActiveAccount();
+    TestAccount accountScheduler = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String apiSessionId = startSession(accountApi, 25, 5, 2, null);
+    String schedulerSessionId = startSession(accountScheduler, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    long tL = BASE_NOW.toEpochMilli();
+    redisTemplate
+        .opsForHash()
+        .put(hashKey(apiSessionId), "disconnected_at", Long.toString(tL + 90_000L));
+    redisTemplate
+        .opsForHash()
+        .put(hashKey(schedulerSessionId), "disconnected_at", Long.toString(tL + 90_000L));
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    // when
+    clock.set(BASE_NOW.plusMillis(300_000L));
+    MvcResult apiExpiredResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountApi)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andReturn();
+
+    clock.set(BASE_NOW.plusSeconds(305));
+    boolean expiredByScheduler =
+        focusStatusCommandService.expireIfRecoveryDeadlinePassed(
+            accountScheduler.userId(), schedulerSessionId);
+    MvcResult schedulerAfterResult =
+        mockMvc
+            .perform(
+                get(ACTIVE_SESSION_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountScheduler)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andReturn();
+    drainOutbox();
+
+    // then
+    assertThat(expiredByScheduler).isTrue();
+    assertThat(
+            objectMapper
+                .readTree(apiExpiredResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .isNull())
+        .isTrue();
+    assertThat(
+            objectMapper
+                .readTree(schedulerAfterResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .isNull())
+        .isTrue();
+
+    for (String expiredId : List.of(apiSessionId, schedulerSessionId)) {
+      Map<String, Object> row = fetchSessionRow(expiredId);
+      assertThat(row.get("status")).isEqualTo("STOPPED");
+      assertThat(toEpochMillis(row.get("updated_at"))).isEqualTo(tL);
+      assertThat(redisTemplate.hasKey(hashKey(expiredId))).isFalse();
+      assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, expiredId)).isNull();
+      assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, expiredId)).isNull();
+    }
+
     assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
     assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
         .isEqualTo(controlRedisBeforeB);
