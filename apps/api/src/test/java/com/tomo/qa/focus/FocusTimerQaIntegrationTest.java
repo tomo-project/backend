@@ -6654,6 +6654,238 @@ class FocusTimerQaIntegrationTest {
     assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
   }
 
+  @Test
+  @DisplayName("BE-EDGE-42: 생성·상태 변경 커밋 후 응답 손실 재전송은 이미 커밋된 원본을 보존하고 409로 거부하며 GET으로 원본을 확인한다")
+  void preservesCommittedSessionAndReturns409OnRetryAfterResponseLossForCreateAndStatus()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+
+    String createBody =
+        objectMapper.writeValueAsString(
+            Map.of("focusMinutes", 25, "breakMinutes", 5, "repeatCount", 2));
+
+    // when
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    drainOutbox();
+    Map<String, Object> createdSessionA = fetchSessionRow(sessionIdA);
+    int outboxAfterCreate = countOutboxRows(sessionIdA);
+
+    clock.set(BASE_NOW.plusSeconds(10));
+    mockMvc
+        .perform(
+            post(FOCUS_SESSIONS_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(createBody))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_ALREADY_ACTIVE"));
+
+    // then
+    assertThat(countSessionsByUserId(accountA.userId())).isEqualTo(1);
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(createdSessionA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxAfterCreate);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA))
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"));
+    drainOutbox();
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(60));
+    updateSessionStatus(accountA, sessionIdA, "PAUSE");
+    drainOutbox();
+    Map<String, Object> pausedSessionA = fetchSessionRow(sessionIdA);
+
+    clock.set(BASE_NOW.plusSeconds(65));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(pausedSessionA);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("PAUSED"))
+        .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1440));
+    drainOutbox();
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(120));
+    updateSessionStatus(accountA, sessionIdA, "RESUME");
+    drainOutbox();
+    Map<String, Object> resumedSessionA = fetchSessionRow(sessionIdA);
+
+    clock.set(BASE_NOW.plusSeconds(125));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "RESUME"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(resumedSessionA);
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(180));
+    updateSessionStatus(accountA, sessionIdA, "STOP");
+    drainOutbox();
+    Map<String, Object> stoppedSessionA = fetchSessionRow(sessionIdA);
+
+    clock.set(BASE_NOW.plusSeconds(185));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "STOP"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(stoppedSessionA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEmpty();
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session").doesNotExist());
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("STOPPED"));
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(200));
+    String sessionIdA2 = startSession(accountA, 1, 5, 1, null);
+    clock.set(BASE_NOW.plusSeconds(260));
+    fetchActiveSession(accountA);
+    clock.set(BASE_NOW.plusSeconds(270));
+    updateSessionStatus(accountA, sessionIdA2, "COMPLETE");
+    drainOutbox();
+    Map<String, Object> completedSessionA2 = fetchSessionRow(sessionIdA2);
+
+    clock.set(BASE_NOW.plusSeconds(275));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA2)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "COMPLETE"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA2)).isEqualTo(completedSessionA2);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA2))).isEmpty();
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, sessionIdA2)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("COMPLETED"));
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB))).isEqualTo(beforeRedisHashB);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-42: 연장 커밋 후 응답 손실 재전송은 FOCUSING 중 409로 거부하고 다음 대기 도달 후 지연 재전송은 새 연장으로 처리한다")
+  void rejectsImmediateExtensionRetryWith409AndAppliesDelayedRetryAtNextAwaitingAfterResponseLoss()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 1, 5, 1, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    String extendBody = objectMapper.writeValueAsString(Map.of("extensionMinute", 5));
+
+    clock.set(BASE_NOW.plusSeconds(60));
+    fetchActiveSession(accountA);
+    Instant firstExtendAt = BASE_NOW.plusSeconds(70);
+    clock.set(firstExtendAt);
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(extendBody))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data").doesNotExist());
+    drainOutbox();
+    Map<String, Object> afterFirstExtend = fetchSessionRow(sessionIdA);
+
+    // when
+    clock.set(firstExtendAt.plusSeconds(3));
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(extendBody))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_EXTENSION_CONFLICT"));
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(afterFirstExtend);
+    assertThat(((Number) fetchRoundRows(sessionIdA).get(0).get("planned_focus_seconds")).intValue())
+        .isEqualTo(360);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"));
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(220));
+    fetchActiveSession(accountA);
+    clock.set(BASE_NOW.plusSeconds(370));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"));
+
+    Instant secondExtendAt = BASE_NOW.plusSeconds(380);
+    clock.set(secondExtendAt);
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(extendBody))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data").doesNotExist());
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA).get("status")).isEqualTo("FOCUSING");
+    assertThat(((Number) fetchRoundRows(sessionIdA).get(0).get("planned_focus_seconds")).intValue())
+        .isEqualTo(660);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA)).get("last_seen_at"))
+        .isEqualTo(Long.toString(secondExtendAt.toEpochMilli()));
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
   private static int computeRedisClusterSlot(String key) {
     int start = key.indexOf('{');
     String target = key;
