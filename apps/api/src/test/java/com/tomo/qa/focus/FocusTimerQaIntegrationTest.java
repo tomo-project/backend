@@ -83,6 +83,7 @@ class FocusTimerQaIntegrationTest {
   private static final String FOCUS_SESSIONS_PATH = "/api/v1/focus-sessions";
   private static final String ACTIVE_SESSION_PATH = "/api/v1/focus-sessions/active";
   private static final String LINK_TODO_PATH = "/api/v1/focus-sessions/{sessionId}/todo";
+  private static final String STATUS_PATH = "/api/v1/focus-sessions/{sessionId}/status";
   private static final String NON_STANDARD_LINK_TODO_PATH =
       "/api/v1/focus-sessions/sessionList/{sessionId}/todo";
   private static final String RECOVERY_DEADLINES = "focus:recovery:deadlines";
@@ -313,6 +314,301 @@ class FocusTimerQaIntegrationTest {
                 Integer.class,
                 sessionIdA))
         .isEqualTo(outboxCountBefore);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-19-2: A 활성 세션에 B 소유 To-do를 연결하면 403 FOCUS_SESSION_TODO_LINK_FORBIDDEN으로 거부하고 접속·Outbox·Redis를 유지한다")
+  void rejectsLinkingOtherUsersTodoToOwnActiveSession() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long todoIdB = createTodo(accountB.userId(), "B 소유 할 일");
+    String sessionIdA = startSession(accountA, 25, 5, 4, null);
+    String controlSessionIdB = startSession(accountB, 30, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> redisBeforeA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+    Integer outboxCountBeforeA = countOutboxRows(sessionIdA);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(45)));
+
+    // when
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", todoIdB))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_TODO_LINK_FORBIDDEN"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEqualTo(redisBeforeA);
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-19-2: A가 B 소유 활성 세션에 A 소유 To-do를 연결하면 403 FOCUS_SESSION_TODO_LINK_FORBIDDEN으로 거부하고 B의 세션·Redis를 유지한다")
+  void rejectsLinkingOwnTodoToOtherUsersActiveSession() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long todoIdA = createTodo(accountA.userId(), "A 소유 할 일");
+    String controlSessionIdA = startSession(accountA, 25, 5, 4, null);
+    String sessionIdB = startSession(accountB, 30, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeB = fetchSessionRow(sessionIdB);
+    Map<String, Object> controlSessionBeforeA = fetchSessionRow(controlSessionIdA);
+    Map<Object, Object> redisBeforeB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+    Integer outboxCountBeforeB = countOutboxRows(sessionIdB);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(45)));
+
+    // when
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, sessionIdB)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", todoIdA))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_TODO_LINK_FORBIDDEN"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(sessionBeforeB);
+    assertThat(countOutboxRows(sessionIdB)).isEqualTo(outboxCountBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB))).isEqualTo(redisBeforeB);
+    assertThat(fetchSessionRow(controlSessionIdA)).isEqualTo(controlSessionBeforeA);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-19-2: 집중 세션 생성 API에서 타 사용자 To-do를 지정하면 연결 API와 구분되는 403 TODO_ACCESS_FORBIDDEN으로 거부한다")
+  void rejectsStartingSessionWithOtherUsersTodoUsingDistinctErrorCode() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long todoIdB = createTodo(accountB.userId(), "B 소유 할 일");
+    String controlSessionIdB = startSession(accountB, 30, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    // when
+    mockMvc
+        .perform(
+            post(FOCUS_SESSIONS_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        Map.of(
+                            "focusMinutes",
+                            25,
+                            "breakMinutes",
+                            5,
+                            "repeatCount",
+                            4,
+                            "todoId",
+                            todoIdB))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("TODO_ACCESS_FORBIDDEN"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    assertThat(countSessionsByUserId(accountA.userId())).isZero();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-19-2: 종료된 집중 세션(COMPLETED·STOPPED)에 To-do를 연결하면 409 FOCUS_SESSION_TODO_LINK_CONFLICT로 거부하고 접속·Outbox를 유지한다")
+  void rejectsLinkingTodoToTerminalFocusSessions() throws Exception {
+    // given
+    TestAccount completedAccount = createActiveAccount();
+    TestAccount stoppedAccount = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long completedTodoId = createTodo(completedAccount.userId(), "완료 세션용 할 일");
+    long stoppedTodoId = createTodo(stoppedAccount.userId(), "중단 세션용 할 일");
+
+    String completedSessionId = startSession(completedAccount, 1, 0, 1, null);
+    String stoppedSessionId = startSession(stoppedAccount, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(65)));
+    updateSessionStatus(completedAccount, completedSessionId, "COMPLETE");
+    updateSessionStatus(stoppedAccount, stoppedSessionId, "STOP");
+    drainOutbox();
+
+    Map<String, Object> completedRowBefore = fetchSessionRow(completedSessionId);
+    Map<String, Object> stoppedRowBefore = fetchSessionRow(stoppedSessionId);
+    Map<String, Object> controlRowBeforeB = fetchSessionRow(controlSessionIdB);
+    Integer completedOutboxBefore = countOutboxRows(completedSessionId);
+    Integer stoppedOutboxBefore = countOutboxRows(stoppedSessionId);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(110)));
+
+    // when
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, completedSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(completedAccount))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", completedTodoId))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_TODO_LINK_CONFLICT"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, stoppedSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(stoppedAccount))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", stoppedTodoId))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_TODO_LINK_CONFLICT"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    // then
+    assertThat(fetchSessionRow(completedSessionId)).isEqualTo(completedRowBefore);
+    assertThat(fetchSessionRow(stoppedSessionId)).isEqualTo(stoppedRowBefore);
+    assertThat(countOutboxRows(completedSessionId)).isEqualTo(completedOutboxBefore);
+    assertThat(countOutboxRows(stoppedSessionId)).isEqualTo(stoppedOutboxBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(completedSessionId))).isEmpty();
+    assertThat(redisTemplate.opsForHash().entries(hashKey(stoppedSessionId))).isEmpty();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlRowBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-19-2: 존재하지 않는 세션은 404 FOCUS_SESSION_NOT_FOUND, 존재하지 않거나 삭제된 To-do는 404 TODO_NOT_FOUND로 거부한다")
+  void rejectsLinkingWithMissingSessionOrMissingAndDeletedTodo() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long validTodoIdA = createTodo(accountA.userId(), "A 정상 할 일");
+    long deletedTodoIdA = createTodo(accountA.userId(), "A 삭제 할 일");
+    jdbcTemplate.update(
+        "UPDATE todos SET deleted_at = ? WHERE todo_id = ?",
+        LocalDateTime.ofInstant(BASE_NOW, ZoneOffset.UTC),
+        deletedTodoIdA);
+
+    String sessionIdA = startSession(accountA, 25, 5, 4, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> redisBeforeA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    Integer outboxCountBeforeA = countOutboxRows(sessionIdA);
+
+    String missingSessionId = "session_00000000000000000000000000000000";
+    long missingTodoId = 999_999_999L;
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(45)));
+
+    // when
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, missingSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", validTodoIdA))))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_NOT_FOUND"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", missingTodoId))))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", deletedTodoIdA))))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("TODO_NOT_FOUND"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEqualTo(redisBeforeA);
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+  }
+
+  private void updateSessionStatus(TestAccount account, String sessionId, String action)
+      throws Exception {
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(account))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", action))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true));
+  }
+
+  private int countOutboxRows(String sessionId) {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_session_outbox WHERE session_id = ?",
+            Integer.class,
+            sessionId);
+    return count == null ? 0 : count;
+  }
+
+  private int countSessionsByUserId(String userId) {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_sessions WHERE users_id = ?", Integer.class, userId);
+    return count == null ? 0 : count;
   }
 
   private String startSession(
