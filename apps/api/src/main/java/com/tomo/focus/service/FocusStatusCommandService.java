@@ -247,6 +247,9 @@ public class FocusStatusCommandService {
     if (!session.getUserId().equals(command.userId())) {
       throw new BusinessException(FocusErrorCode.FOCUS_SESSION_EXTEND_FORBIDDEN);
     }
+    if (session.getStatus().isTerminal()) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_EXTENSION_CONFLICT);
+    }
 
     LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MILLIS);
     if (!now.isBefore(session.getLastSeenAt().plusSeconds(RECOVERY_TIMEOUT_SECONDS))) {

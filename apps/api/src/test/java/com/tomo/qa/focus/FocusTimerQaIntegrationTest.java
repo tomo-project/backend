@@ -1596,6 +1596,242 @@ class FocusTimerQaIntegrationTest {
     assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-22-2: 연장 대기가 아닌 활성 상태(FOCUSING·PAUSED·RESTING)에서 연장 요청 시 409 FOCUS_SESSION_EXTENSION_CONFLICT로 거부하고 상태를 유지한다")
+  void rejectsExtensionInNonAwaitingActiveStatesWithoutMutatingSession() throws Exception {
+    // given
+    TestAccount controlB = createActiveAccount();
+    String controlSessionIdB = startSession(controlB, 25, 5, 2, null);
+    drainOutbox();
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+
+    List<String> nonAwaitingStates = List.of("FOCUSING", "PAUSED", "RESTING");
+    List<PreparedSessionFixture> fixtures = new ArrayList<>();
+    for (String state : nonAwaitingStates) {
+      fixtures.add(prepareActiveStateFixture(state));
+    }
+    drainOutbox();
+
+    List<Map<String, Object>> rowsBefore = new ArrayList<>();
+    List<List<Map<String, Object>>> roundsBefore = new ArrayList<>();
+    List<List<Map<String, Object>>> intervalsBefore = new ArrayList<>();
+    List<Integer> outboxCountsBefore = new ArrayList<>();
+    List<Map<Object, Object>> redisBefore = new ArrayList<>();
+    for (PreparedSessionFixture fixture : fixtures) {
+      rowsBefore.add(fetchSessionRow(fixture.sessionId()));
+      roundsBefore.add(fetchRoundRows(fixture.sessionId()));
+      intervalsBefore.add(fetchIntervalRows(fixture.sessionId()));
+      outboxCountsBefore.add(countOutboxRows(fixture.sessionId()));
+      redisBefore.add(redisTemplate.opsForHash().entries(hashKey(fixture.sessionId())));
+    }
+
+    clock.set(clock.instant().plus(Duration.ofSeconds(45)));
+
+    // when
+    for (PreparedSessionFixture fixture : fixtures) {
+      mockMvc
+          .perform(
+              post(EXTENSION_PATH, fixture.sessionId())
+                  .header(HttpHeaders.AUTHORIZATION, bearer(fixture.account()))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 5))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_EXTENSION_CONFLICT"))
+          .andExpect(jsonPath("$.meta.requestId").exists())
+          .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    }
+
+    drainOutbox();
+
+    // then
+    for (int i = 0; i < fixtures.size(); i++) {
+      String sessionId = fixtures.get(i).sessionId();
+      assertThat(fetchSessionRow(sessionId)).isEqualTo(rowsBefore.get(i));
+      assertThat(fetchRoundRows(sessionId)).isEqualTo(roundsBefore.get(i));
+      assertThat(fetchIntervalRows(sessionId)).isEqualTo(intervalsBefore.get(i));
+      assertThat(countOutboxRows(sessionId)).isEqualTo(outboxCountsBefore.get(i));
+      assertThat(redisTemplate.opsForHash().entries(hashKey(sessionId)))
+          .isEqualTo(redisBefore.get(i));
+    }
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-22-2: 종료된 세션(COMPLETED·STOPPED)은 300초 경과 후에도 연장 요청을 409 FOCUS_SESSION_EXTENSION_CONFLICT로 거부하고 종료 상태를 보존한다")
+  void rejectsExtensionOnTerminalSessionsEvenAfterRecoveryWindow() throws Exception {
+    // given
+    TestAccount completedAccount = createActiveAccount();
+    TestAccount stoppedAccount = createActiveAccount();
+    TestAccount controlB = createActiveAccount();
+
+    String completedSessionId = startSession(completedAccount, 1, 0, 1, null);
+    String stoppedSessionId = startSession(stoppedAccount, 25, 5, 2, null);
+    String controlSessionIdB = startSession(controlB, 25, 5, 2, null);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(65)));
+    updateSessionStatus(completedAccount, completedSessionId, "COMPLETE");
+    updateSessionStatus(stoppedAccount, stoppedSessionId, "STOP");
+    drainOutbox();
+
+    Map<String, Object> completedRowBefore = fetchSessionRow(completedSessionId);
+    Map<String, Object> stoppedRowBefore = fetchSessionRow(stoppedSessionId);
+    Map<String, Object> controlRowBeforeB = fetchSessionRow(controlSessionIdB);
+    int completedOutboxBefore = countOutboxRows(completedSessionId);
+    int stoppedOutboxBefore = countOutboxRows(stoppedSessionId);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(420)));
+
+    // when
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, completedSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(completedAccount))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 5))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_EXTENSION_CONFLICT"));
+
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, stoppedSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(stoppedAccount))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 5))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_EXTENSION_CONFLICT"));
+
+    // then
+    assertThat(fetchSessionRow(completedSessionId)).isEqualTo(completedRowBefore);
+    assertThat(fetchSessionRow(stoppedSessionId)).isEqualTo(stoppedRowBefore);
+    assertThat(countOutboxRows(completedSessionId)).isEqualTo(completedOutboxBefore);
+    assertThat(countOutboxRows(stoppedSessionId)).isEqualTo(stoppedOutboxBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(completedSessionId))).isEmpty();
+    assertThat(redisTemplate.opsForHash().entries(hashKey(stoppedSessionId))).isEmpty();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlRowBeforeB);
+  }
+
+  @Test
+  @DisplayName("BE-22-2: 연장 대기 세션이 last_seen_at+300초 이상 만료되면 연장 요청을 409로 거부하고 종료 정산 후 Redis에서 삭제한다")
+  void rejectsExtensionWhenAwaitingSessionRecoveryDeadlineHasExpired() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount controlB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String sessionIdA = startSession(accountA, 1, 0, 1, null);
+    String controlSessionIdB = startSession(controlB, 25, 5, 2, null);
+
+    Instant tAwaitingSeen = BASE_NOW.plus(Duration.ofSeconds(65));
+    clock.set(tAwaitingSeen);
+    fetchActiveSession(accountA);
+    drainOutbox();
+
+    Map<String, Object> awaitingBefore = fetchSessionRow(sessionIdA);
+    long eventVersionBefore = ((Number) awaitingBefore.get("event_version")).longValue();
+    Map<String, Object> controlRowBeforeB = fetchSessionRow(controlSessionIdB);
+
+    clock.set(tAwaitingSeen.plus(Duration.ofSeconds(300)));
+
+    // when
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 5))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_EXTENSION_CONFLICT"))
+        .andExpect(jsonPath("$.meta.requestId").exists())
+        .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+
+    Map<String, Object> deleteOutboxPending = fetchOutboxRow(sessionIdA, eventVersionBefore + 1L);
+    drainOutbox();
+
+    // then
+    Map<String, Object> expiredRow = fetchSessionRow(sessionIdA);
+    assertThat(expiredRow.get("status")).isEqualTo("COMPLETED");
+    assertThat(toEpochMillis(expiredRow.get("last_seen_at")))
+        .isEqualTo(tAwaitingSeen.toEpochMilli());
+    assertThat(((Number) expiredRow.get("event_version")).longValue())
+        .isEqualTo(eventVersionBefore + 1L);
+    assertThat(((Number) fetchRoundRows(sessionIdA).get(0).get("planned_focus_seconds")).intValue())
+        .isEqualTo(60);
+    assertThat(deleteOutboxPending.get("event_type")).isEqualTo("DELETE_SESSION");
+    assertThat(deleteOutboxPending.get("status")).isEqualTo("PENDING");
+    assertThat(fetchOutboxRow(sessionIdA, eventVersionBefore + 1L).get("status"))
+        .isEqualTo("COMPLETED");
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEmpty();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlRowBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-22-2: 연장 대기 세션에 누락·null·0·음수·소수·문자열·35791394 초과·누적 int32 오버플로 연장 요청은 400으로 거부하고 last_seen과 계획 시간을 유지한다")
+  void rejectsInvalidExtensionMinuteAndInt32OverflowWithoutUpdatingSession() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount controlB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String sessionIdA = startSession(accountA, 1, 0, 1, null);
+    String controlSessionIdB = startSession(controlB, 25, 5, 2, null);
+
+    Instant tAwaitingSeen = BASE_NOW.plus(Duration.ofSeconds(65));
+    clock.set(tAwaitingSeen);
+    fetchActiveSession(accountA);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> roundsBeforeA = fetchRoundRows(sessionIdA);
+    List<Map<String, Object>> intervalsBeforeA = fetchIntervalRows(sessionIdA);
+    int outboxCountBeforeA = countOutboxRows(sessionIdA);
+    Map<Object, Object> redisBeforeA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    Map<String, Object> controlRowBeforeB = fetchSessionRow(controlSessionIdB);
+
+    clock.set(tAwaitingSeen.plus(Duration.ofSeconds(45)));
+    List<String> invalidBodies =
+        List.of(
+            "{}",
+            "{\"extensionMinute\":null}",
+            "{\"extensionMinute\":0}",
+            "{\"extensionMinute\":-1}",
+            "{\"extensionMinute\":5.5}",
+            "{\"extensionMinute\":5.0}",
+            "{\"extensionMinute\":\"5\"}",
+            "{\"extensionMinute\":35791395}",
+            "{\"extensionMinute\":2147483648}",
+            "{\"extensionMinute\":35791394}");
+
+    // when
+    for (String invalidBody : invalidBodies) {
+      mockMvc
+          .perform(
+              post(EXTENSION_PATH, sessionIdA)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(invalidBody))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"))
+          .andExpect(jsonPath("$.meta.requestId").exists())
+          .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    }
+
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+    assertThat(fetchRoundRows(sessionIdA)).isEqualTo(roundsBeforeA);
+    assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsBeforeA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEqualTo(redisBeforeA);
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlRowBeforeB);
+  }
+
   private PreparedSessionFixture prepareActiveStateFixture(String targetState) throws Exception {
     clock.set(BASE_NOW);
     TestAccount account = createActiveAccount();

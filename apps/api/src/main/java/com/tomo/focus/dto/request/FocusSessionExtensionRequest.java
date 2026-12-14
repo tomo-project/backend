@@ -1,5 +1,6 @@
 package com.tomo.focus.dto.request;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
@@ -16,4 +17,5 @@ public record FocusSessionExtensionRequest(
         @NotNull
         @Positive
         @Max(35_791_394)
+        @JsonDeserialize(using = StrictIntegerDeserializer.class)
         Integer extensionMinute) {}
