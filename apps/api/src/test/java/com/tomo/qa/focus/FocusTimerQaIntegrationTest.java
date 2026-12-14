@@ -36,6 +36,12 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -790,6 +796,201 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-20-2: 활성 4상태(FOCUSING·PAUSED·RESTING·AWAITING_EXTENSION)에서 신규 세션을 생성하면 409 FOCUS_SESSION_ALREADY_ACTIVE로 거부하고 last_seen_at·Outbox·Redis를 유지한다")
+  void rejectsDuplicateStartAcrossAllFourActiveStatesWithoutExtendingLastSeenAt() throws Exception {
+    // given
+    TestAccount focusingAccount = createActiveAccount();
+    TestAccount pausedAccount = createActiveAccount();
+    TestAccount restingAccount = createActiveAccount();
+    TestAccount awaitingAccount = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+
+    String focusingSessionId = startSession(focusingAccount, 25, 5, 2, null);
+    String pausedSessionId = startSession(pausedAccount, 25, 5, 2, null);
+    String restingSessionId = startSession(restingAccount, 1, 5, 2, null);
+    String awaitingSessionId = startSession(awaitingAccount, 1, 0, 1, null);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(10)));
+    updateSessionStatus(pausedAccount, pausedSessionId, "PAUSE");
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(65)));
+    fetchActiveSession(restingAccount);
+    fetchActiveSession(awaitingAccount);
+    drainOutbox();
+
+    List<TestAccount> activeAccounts =
+        List.of(focusingAccount, pausedAccount, restingAccount, awaitingAccount);
+    List<String> activeSessionIds =
+        List.of(focusingSessionId, pausedSessionId, restingSessionId, awaitingSessionId);
+    List<String> expectedStatuses = List.of("FOCUSING", "PAUSED", "RESTING", "AWAITING_EXTENSION");
+    List<Map<String, Object>> sessionRowsBefore = new ArrayList<>();
+    List<List<Map<String, Object>>> roundsBefore = new ArrayList<>();
+    List<List<Map<String, Object>>> intervalsBefore = new ArrayList<>();
+    List<Integer> outboxCountsBefore = new ArrayList<>();
+    List<Map<Object, Object>> redisHashesBefore = new ArrayList<>();
+    for (int i = 0; i < activeSessionIds.size(); i++) {
+      String sessionId = activeSessionIds.get(i);
+      Map<String, Object> row = fetchSessionRow(sessionId);
+      assertThat(row.get("status")).isEqualTo(expectedStatuses.get(i));
+      sessionRowsBefore.add(row);
+      roundsBefore.add(fetchRoundRows(sessionId));
+      intervalsBefore.add(fetchIntervalRows(sessionId));
+      outboxCountsBefore.add(countOutboxRows(sessionId));
+      redisHashesBefore.add(redisTemplate.opsForHash().entries(hashKey(sessionId)));
+    }
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(110)));
+    String requestBody =
+        objectMapper.writeValueAsString(
+            Map.of("focusMinutes", 25, "breakMinutes", 5, "repeatCount", 4));
+
+    // when
+    for (TestAccount activeAccount : activeAccounts) {
+      mockMvc
+          .perform(
+              post(FOCUS_SESSIONS_PATH)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(activeAccount))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(requestBody))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_ALREADY_ACTIVE"))
+          .andExpect(jsonPath("$.meta.requestId").exists())
+          .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    }
+
+    String independentSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    // then
+    for (int i = 0; i < activeSessionIds.size(); i++) {
+      String sessionId = activeSessionIds.get(i);
+      assertThat(countSessionsByUserId(activeAccounts.get(i).userId())).isEqualTo(1);
+      assertThat(fetchSessionRow(sessionId)).isEqualTo(sessionRowsBefore.get(i));
+      assertThat(fetchRoundRows(sessionId)).isEqualTo(roundsBefore.get(i));
+      assertThat(fetchIntervalRows(sessionId)).isEqualTo(intervalsBefore.get(i));
+      assertThat(countOutboxRows(sessionId)).isEqualTo(outboxCountsBefore.get(i));
+      assertThat(redisTemplate.opsForHash().entries(hashKey(sessionId)))
+          .isEqualTo(redisHashesBefore.get(i));
+    }
+    assertThat(independentSessionIdB).startsWith("session_");
+    assertThat(countSessionsByUserId(accountB.userId())).isEqualTo(1);
+    assertThat(fetchSessionRow(independentSessionIdB).get("status")).isEqualTo("FOCUSING");
+  }
+
+  @Test
+  @DisplayName(
+      "BE-20-2: 동일 계정의 두 기기에서 동시에 세션을 생성하면 1건만 성공하고 1건은 409 FOCUS_SESSION_ALREADY_ACTIVE로 거부되며 B는 독립 처리된다")
+  void allowsSingleActiveSessionOnConcurrentMultiDeviceStartWhileKeepingOtherUserIndependent()
+      throws Exception {
+    // given
+    TestAccount accountADevice1 = createActiveAccount();
+    String device2AccessToken = issueAdditionalDeviceToken(accountADevice1.userId());
+    TestAccount accountB = createActiveAccount();
+
+    String requestBody =
+        objectMapper.writeValueAsString(
+            Map.of("focusMinutes", 25, "breakMinutes", 5, "repeatCount", 4));
+    ExecutorService executor = Executors.newFixedThreadPool(3);
+    CountDownLatch startLatch = new CountDownLatch(1);
+
+    // when
+    List<StartOutcome> outcomesA = new ArrayList<>();
+    StartOutcome outcomeB;
+    try {
+      Future<StartOutcome> device1Future =
+          executor.submit(
+              concurrentStartTask(startLatch, accountADevice1.accessToken(), requestBody));
+      Future<StartOutcome> device2Future =
+          executor.submit(concurrentStartTask(startLatch, device2AccessToken, requestBody));
+      Future<StartOutcome> accountBFuture =
+          executor.submit(concurrentStartTask(startLatch, accountB.accessToken(), requestBody));
+
+      startLatch.countDown();
+      outcomesA.add(device1Future.get(15, TimeUnit.SECONDS));
+      outcomesA.add(device2Future.get(15, TimeUnit.SECONDS));
+      outcomeB = accountBFuture.get(15, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+
+    drainOutbox();
+
+    // then
+    assertThat(outcomesA.stream().filter(outcome -> outcome.status() == 200).count()).isEqualTo(1L);
+    assertThat(
+            outcomesA.stream()
+                .filter(
+                    outcome ->
+                        outcome.status() == 409
+                            && "FOCUS_SESSION_ALREADY_ACTIVE".equals(outcome.errorCode()))
+                .count())
+        .isEqualTo(1L);
+    assertThat(outcomeB.status()).isEqualTo(200);
+    assertThat(outcomeB.sessionId()).startsWith("session_");
+
+    String winningSessionIdA =
+        outcomesA.stream()
+            .filter(outcome -> outcome.status() == 200)
+            .findFirst()
+            .orElseThrow()
+            .sessionId();
+    assertThat(countSessionsByUserId(accountADevice1.userId())).isEqualTo(1);
+    assertThat(fetchSessionRow(winningSessionIdA).get("status")).isEqualTo("FOCUSING");
+    assertThat(((Number) fetchSessionRow(winningSessionIdA).get("event_version")).longValue())
+        .isEqualTo(1L);
+    assertThat(fetchRoundRows(winningSessionIdA)).hasSize(1);
+    List<Map<String, Object>> intervalsA = fetchIntervalRows(winningSessionIdA);
+    assertThat(intervalsA).hasSize(1);
+    assertThat(intervalsA.get(0).get("kind")).isEqualTo("FOCUS");
+    assertThat(intervalsA.get(0).get("ended_at")).isNull();
+    assertThat(countOutboxRows(winningSessionIdA)).isEqualTo(1);
+    assertThat(redisTemplate.opsForValue().get(versionKey(winningSessionIdA))).isEqualTo("1");
+
+    assertThat(countSessionsByUserId(accountB.userId())).isEqualTo(1);
+    assertThat(fetchSessionRow(outcomeB.sessionId()).get("status")).isEqualTo("FOCUSING");
+    assertThat(fetchIntervalRows(outcomeB.sessionId())).hasSize(1);
+    assertThat(redisTemplate.opsForValue().get(versionKey(outcomeB.sessionId()))).isEqualTo("1");
+  }
+
+  private Callable<StartOutcome> concurrentStartTask(
+      CountDownLatch startLatch, String accessToken, String requestBody) {
+    return () -> {
+      assertThat(startLatch.await(10, TimeUnit.SECONDS)).isTrue();
+      MvcResult result =
+          mockMvc
+              .perform(
+                  post(FOCUS_SESSIONS_PATH)
+                      .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .content(requestBody))
+              .andReturn();
+      int status = result.getResponse().getStatus();
+      JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+      return new StartOutcome(
+          status,
+          body.path("error").path("code").asText(""),
+          body.path("data").path("sessionId").asText(""));
+    };
+  }
+
+  private void fetchActiveSession(TestAccount account) throws Exception {
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(account)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true));
+  }
+
+  private String issueAdditionalDeviceToken(String userId) {
+    Instant now = clock.instant();
+    LocalDateTime nowUtc = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
+    LoginSession secondSession =
+        loginSessionRepository.saveAndFlush(new LoginSession(userId, nowUtc, nowUtc.plusDays(7)));
+    return accessTokenProvider.issue(userId, secondSession.getId(), now.plusSeconds(3600));
+  }
+
   private void updateSessionStatus(TestAccount account, String sessionId, String action)
       throws Exception {
     mockMvc
@@ -947,6 +1148,8 @@ class FocusTimerQaIntegrationTest {
   }
 
   private record TestAccount(String userId, String accessToken) {}
+
+  private record StartOutcome(int status, String errorCode, String sessionId) {}
 
   @TestConfiguration(proxyBeanMethods = false)
   static class ClockConfig {
