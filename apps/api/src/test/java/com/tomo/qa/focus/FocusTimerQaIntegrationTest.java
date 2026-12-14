@@ -5354,6 +5354,178 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-26: +299.999초에 진입한 active GET이 잠금을 +300.001초에 획득하면 잠금 내부 시각으로 재검증해 만료 정산(200 null)한다")
+  void expiresWhenActiveRequestEntersBeforeDeadlineButAcquiresLockAfterDeadline() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant preLockTime = BASE_NOW.plusMillis(299_999L);
+    Instant inLockExpiredTime = BASE_NOW.plusMillis(300_001L);
+    clock.set(preLockTime);
+
+    CountDownLatch lockAcquired = new CountDownLatch(1);
+    CountDownLatch releaseLock = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+
+    // when
+    MvcResult activeResult;
+    try {
+      Future<?> lockHolder =
+          executor.submit(
+              () ->
+                  transactionTemplate.executeWithoutResult(
+                      status -> {
+                        jdbcTemplate.queryForObject(
+                            "SELECT users_id FROM users WHERE users_id = ? FOR UPDATE",
+                            String.class,
+                            accountA.userId());
+                        lockAcquired.countDown();
+                        try {
+                          assertThat(releaseLock.await(10, TimeUnit.SECONDS)).isTrue();
+                        } catch (InterruptedException interrupted) {
+                          Thread.currentThread().interrupt();
+                          throw new IllegalStateException(interrupted);
+                        }
+                      }));
+      assertThat(lockAcquired.await(10, TimeUnit.SECONDS)).isTrue();
+
+      Future<MvcResult> activeFuture =
+          executor.submit(
+              () ->
+                  mockMvc
+                      .perform(
+                          get(ACTIVE_SESSION_PATH)
+                              .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+                      .andReturn());
+
+      Thread.sleep(200L);
+      clock.set(inLockExpiredTime);
+      releaseLock.countDown();
+
+      lockHolder.get(10, TimeUnit.SECONDS);
+      activeResult = activeFuture.get(10, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+    drainOutbox();
+
+    // then
+    assertThat(activeResult.getResponse().getStatus()).isEqualTo(200);
+    assertThat(
+            objectMapper
+                .readTree(activeResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .isNull())
+        .isTrue();
+    Map<String, Object> sessionAfterA = fetchSessionRow(sessionIdA);
+    assertThat(sessionAfterA.get("status")).isEqualTo("STOPPED");
+    assertThat(toEpochMillis(sessionAfterA.get("updated_at"))).isEqualTo(BASE_NOW.toEpochMilli());
+    assertThat(countDeleteOutboxRows(sessionIdA)).isEqualTo(1);
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-26: 만료 후보 조회 이후 정상 접속으로 last_seen이 갱신되면 스케줄러는 잠금 내부 재검증으로 종료를 건너뛰고 다중 노드 동시 정산에서도 중복 정산·삭제를 방지한다")
+  void skipsStaleSchedulerCandidateAfterReconnectAndDeduplicatesMultiNodeConcurrentSettlement()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountReconnected = createActiveAccount();
+    TestAccount accountMultiNode = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String reconnectedId = startSession(accountReconnected, 25, 5, 2, null);
+    String multiNodeId = startSession(accountMultiNode, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant reconnectAt = BASE_NOW.plusSeconds(299);
+    clock.set(reconnectAt);
+    mockMvc
+        .perform(
+            get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountReconnected)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.sessionId").value(reconnectedId));
+    drainOutbox();
+
+    Map<String, Object> reconnectedBeforeScheduler = fetchSessionRow(reconnectedId);
+    Map<Object, Object> reconnectedRedisBeforeScheduler =
+        redisTemplate.opsForHash().entries(hashKey(reconnectedId));
+
+    // when
+    clock.set(BASE_NOW.plusMillis(300_001L));
+    boolean staleCandidateExpired =
+        focusStatusCommandService.expireIfRecoveryDeadlinePassed(
+            accountReconnected.userId(), reconnectedId);
+
+    CountDownLatch startLatch = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    List<Boolean> multiNodeResults;
+    try {
+      Callable<Boolean> nodeTask =
+          () -> {
+            assertThat(startLatch.await(10, TimeUnit.SECONDS)).isTrue();
+            return focusStatusCommandService.expireIfRecoveryDeadlinePassed(
+                accountMultiNode.userId(), multiNodeId);
+          };
+      Future<Boolean> node1 = executor.submit(nodeTask);
+      Future<Boolean> node2 = executor.submit(nodeTask);
+      startLatch.countDown();
+      multiNodeResults = List.of(node1.get(15, TimeUnit.SECONDS), node2.get(15, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
+    }
+    drainOutbox();
+
+    // then
+    assertThat(staleCandidateExpired).isFalse();
+    assertThat(fetchSessionRow(reconnectedId)).isEqualTo(reconnectedBeforeScheduler);
+    assertThat(countDeleteOutboxRows(reconnectedId)).isEqualTo(0);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(reconnectedId)))
+        .isEqualTo(reconnectedRedisBeforeScheduler);
+
+    assertThat(multiNodeResults.stream().filter(Boolean::booleanValue).count()).isEqualTo(1L);
+    assertThat(multiNodeResults.stream().filter(result -> !result).count()).isEqualTo(1L);
+    Map<String, Object> multiNodeRow = fetchSessionRow(multiNodeId);
+    assertThat(multiNodeRow.get("status")).isEqualTo("STOPPED");
+    assertThat(toEpochMillis(multiNodeRow.get("updated_at"))).isEqualTo(BASE_NOW.toEpochMilli());
+    assertThat(countDeleteOutboxRows(multiNodeId)).isEqualTo(1);
+    assertThat(redisTemplate.hasKey(hashKey(multiNodeId))).isFalse();
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  private int countDeleteOutboxRows(String sessionId) {
+    Integer count =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_session_outbox "
+                + "WHERE session_id = ? AND event_type = 'DELETE_SESSION'",
+            Integer.class,
+            sessionId);
+    return count == null ? 0 : count;
+  }
+
   private List<StartOutcome> runConcurrentStatusActions(
       TestAccount account, String sessionId, String action1, String action2) throws Exception {
     CountDownLatch startLatch = new CountDownLatch(1);
