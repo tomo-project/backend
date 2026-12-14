@@ -2058,6 +2058,182 @@ class FocusTimerQaIntegrationTest {
     assertThat(data.path("totalBreakMinutes").asInt()).isEqualTo(119 / 60);
   }
 
+  @Test
+  @DisplayName(
+      "BE-23-2: 타 사용자의 종료 세션 상세 조회는 403 FOCUS_SESSION_RECORD_VIEW_FORBIDDEN으로 거부하고 기록을 노출하지 않는다")
+  void rejectsOtherUserEndedSessionDetailAccessWithoutExposingRecord() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    Long todoIdB = createTodo(accountB.userId(), "B의 비공개 학습");
+    clock.set(BASE_NOW);
+    String sessionIdB = startSession(accountB, 1, 1, 1, todoIdB);
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(30)));
+    updateSessionStatus(accountB, sessionIdB, "STOP");
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeB = fetchSessionRow(sessionIdB);
+    List<Map<String, Object>> roundsBeforeB = fetchRoundRows(sessionIdB);
+    List<Map<String, Object>> intervalsBeforeB = fetchIntervalRows(sessionIdB);
+    long outboxCountBeforeB = countOutboxRows(sessionIdB);
+
+    // when
+    MvcResult forbiddenResult =
+        mockMvc
+            .perform(
+                get(SESSION_DETAIL_PATH, sessionIdB)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.success").value(false))
+            .andExpect(jsonPath("$.data").doesNotExist())
+            .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_RECORD_VIEW_FORBIDDEN"))
+            .andReturn();
+
+    // then
+    String responseBody = forbiddenResult.getResponse().getContentAsString();
+    assertThat(responseBody).doesNotContain(sessionIdB);
+    assertThat(responseBody).doesNotContain("B의 비공개 학습");
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(sessionBeforeB);
+    assertThat(fetchRoundRows(sessionIdB)).isEqualTo(roundsBeforeB);
+    assertThat(fetchIntervalRows(sessionIdB)).isEqualTo(intervalsBeforeB);
+    assertThat(countOutboxRows(sessionIdB)).isEqualTo(outboxCountBeforeB);
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdB))).isFalse();
+  }
+
+  @Test
+  @DisplayName(
+      "BE-23-2: 잘못된 형식 sessionId는 400 INVALID_SESSION_ID, 존재하지 않는 유효 ID는 404 FOCUS_SESSION_NOT_FOUND로 거부한다")
+  void rejectsInvalidFormatOrMissingSessionIdOnSessionDetail() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String controlSessionIdB = startSession(accountB, 25, 5, 1, null);
+    drainOutbox();
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> redisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+    String missingValidSessionId = "session_0123456789abcdef0123456789abcdef";
+
+    // when
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, "invalid-session-id")
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("INVALID_SESSION_ID"));
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, "session_" + "a".repeat(36))
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("INVALID_SESSION_ID"));
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, missingValidSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_NOT_FOUND"));
+
+    // then
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(redisBeforeB);
+  }
+
+  @Test
+  @DisplayName("BE-23-2: 본인의 진행 중 활성 세션 4상태 상세 조회는 409 FOCUS_SESSION_RECORD_NOT_READY로 거부한다")
+  void rejectsOwnActiveSessionDetailAcrossAllActiveStates() throws Exception {
+    // given
+    List<String> activeStates = List.of("FOCUSING", "PAUSED", "RESTING", "AWAITING_EXTENSION");
+
+    // when
+    for (String state : activeStates) {
+      PreparedSessionFixture fixture = prepareActiveStateFixture(state);
+      drainOutbox();
+      Map<String, Object> sessionBefore = fetchSessionRow(fixture.sessionId());
+      long outboxCountBefore = countOutboxRows(fixture.sessionId());
+      Map<Object, Object> redisBefore =
+          redisTemplate.opsForHash().entries(hashKey(fixture.sessionId()));
+
+      mockMvc
+          .perform(
+              get(SESSION_DETAIL_PATH, fixture.sessionId())
+                  .header(HttpHeaders.AUTHORIZATION, bearer(fixture.account())))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.data").doesNotExist())
+          .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_RECORD_NOT_READY"));
+
+      assertThat(fetchSessionRow(fixture.sessionId())).isEqualTo(sessionBefore);
+      assertThat(countOutboxRows(fixture.sessionId())).isEqualTo(outboxCountBefore);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(fixture.sessionId())))
+          .isEqualTo(redisBefore);
+    }
+
+    // then
+    assertThat(activeStates).hasSize(4);
+  }
+
+  @Test
+  @DisplayName("BE-23-2: 복수 오류 조합 요청은 인증→형식→존재→소유권→종료 순서로 검증해 우선 오류 코드를 반환한다")
+  void enforcesAuthFormatExistenceOwnershipTerminalOrderOnSessionDetail() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    Long todoIdB = createTodo(accountB.userId(), "B의 진행 중 할 일");
+    clock.set(BASE_NOW);
+    String activeSessionIdB = startSession(accountB, 25, 5, 2, todoIdB);
+    drainOutbox();
+    Map<String, Object> sessionBeforeB = fetchSessionRow(activeSessionIdB);
+    long outboxCountBeforeB = countOutboxRows(activeSessionIdB);
+    Map<Object, Object> redisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(activeSessionIdB));
+
+    // when
+    mockMvc
+        .perform(get(SESSION_DETAIL_PATH, "invalid-session-id"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist());
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, "bad$id").header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_SESSION_ID"));
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, "session_fedcba9876543210fedcba9876543210")
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_NOT_FOUND"));
+    MvcResult ownershipBeforeTerminalResult =
+        mockMvc
+            .perform(
+                get(SESSION_DETAIL_PATH, activeSessionIdB)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.success").value(false))
+            .andExpect(jsonPath("$.data").doesNotExist())
+            .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_RECORD_VIEW_FORBIDDEN"))
+            .andReturn();
+
+    // then
+    String responseBody = ownershipBeforeTerminalResult.getResponse().getContentAsString();
+    assertThat(responseBody).doesNotContain(activeSessionIdB);
+    assertThat(responseBody).doesNotContain("B의 진행 중 할 일");
+    assertThat(fetchSessionRow(activeSessionIdB)).isEqualTo(sessionBeforeB);
+    assertThat(countOutboxRows(activeSessionIdB)).isEqualTo(outboxCountBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(activeSessionIdB)))
+        .isEqualTo(redisBeforeB);
+  }
+
   private void saveClosedInterval(
       Long roundId, FocusIntervalKind kind, LocalDateTime startedAt, LocalDateTime endedAt) {
     FocusInterval interval = new FocusInterval(roundId, kind, startedAt);
