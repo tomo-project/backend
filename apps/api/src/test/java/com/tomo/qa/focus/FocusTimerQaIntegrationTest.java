@@ -3791,6 +3791,132 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-06: COMPLETED 종료 세션에 PAUSE·RESUME·STOP·COMPLETE 요청 시 모두 409로 차단하고 종료 기록·구간·순공·캐시를 변경하지 않는다")
+  void rejectsAllFourStatusActionsOnCompletedSessionWithoutMutatingRecordOrReactivatingCache()
+      throws Exception {
+    // given
+    List<String> actions = List.of("PAUSE", "RESUME", "STOP", "COMPLETE");
+
+    // when
+    for (String action : actions) {
+      clock.set(BASE_NOW);
+      TestAccount accountA = createActiveAccount();
+      TestAccount accountB = createActiveAccount();
+      String sessionIdA = startSession(accountA, 1, 1, 1, null);
+      String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+      clock.set(BASE_NOW.plusSeconds(60));
+      updateSessionStatus(accountA, sessionIdA, "COMPLETE");
+      drainOutbox();
+
+      Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+      List<Map<String, Object>> roundsBeforeA = fetchRoundRows(sessionIdA);
+      List<Map<String, Object>> intervalsBeforeA = fetchIntervalRows(sessionIdA);
+      int outboxCountBeforeA = countOutboxRows(sessionIdA);
+      Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+      Map<Object, Object> controlRedisBeforeB =
+          redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+      clock.set(BASE_NOW.plusSeconds(180));
+      mockMvc
+          .perform(
+              patch(STATUS_PATH, sessionIdA)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("action", action))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.data").doesNotExist())
+          .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+      assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+      assertThat(fetchRoundRows(sessionIdA)).isEqualTo(roundsBeforeA);
+      assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsBeforeA);
+      assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
+      assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+      assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+      assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+      mockMvc
+          .perform(
+              get(SESSION_DETAIL_PATH, sessionIdA)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.status").value("COMPLETED"))
+          .andExpect(jsonPath("$.data.totalFocusMinutes").value(1))
+          .andExpect(jsonPath("$.data.endedAt").value(BASE_NOW.plusSeconds(60).toString()));
+      assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+          .isEqualTo(controlRedisBeforeB);
+    }
+
+    // then
+    assertThat(actions).hasSize(4);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-06: STOPPED 종료 세션에 PAUSE·RESUME·STOP·COMPLETE 요청 시 모두 409로 차단하고 종료 기록·구간·순공·캐시를 변경하지 않는다")
+  void rejectsAllFourStatusActionsOnStoppedSessionWithoutMutatingRecordOrReactivatingCache()
+      throws Exception {
+    // given
+    List<String> actions = List.of("PAUSE", "RESUME", "STOP", "COMPLETE");
+
+    // when
+    for (String action : actions) {
+      clock.set(BASE_NOW);
+      TestAccount accountA = createActiveAccount();
+      TestAccount accountB = createActiveAccount();
+      String sessionIdA = startSession(accountA, 2, 1, 2, null);
+      String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+      clock.set(BASE_NOW.plusSeconds(70));
+      updateSessionStatus(accountA, sessionIdA, "STOP");
+      drainOutbox();
+
+      Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+      List<Map<String, Object>> roundsBeforeA = fetchRoundRows(sessionIdA);
+      List<Map<String, Object>> intervalsBeforeA = fetchIntervalRows(sessionIdA);
+      int outboxCountBeforeA = countOutboxRows(sessionIdA);
+      Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+      Map<Object, Object> controlRedisBeforeB =
+          redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+      clock.set(BASE_NOW.plusSeconds(190));
+      mockMvc
+          .perform(
+              patch(STATUS_PATH, sessionIdA)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("action", action))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.data").doesNotExist())
+          .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+      assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+      assertThat(fetchRoundRows(sessionIdA)).isEqualTo(roundsBeforeA);
+      assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsBeforeA);
+      assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
+      assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+      assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+      assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+      mockMvc
+          .perform(
+              get(SESSION_DETAIL_PATH, sessionIdA)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.status").value("STOPPED"))
+          .andExpect(jsonPath("$.data.totalFocusMinutes").value(1))
+          .andExpect(jsonPath("$.data.endedAt").value(BASE_NOW.plusSeconds(70).toString()));
+      assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+          .isEqualTo(controlRedisBeforeB);
+    }
+
+    // then
+    assertThat(actions).hasSize(4);
+  }
+
   private String saveEndedSessionFixture(
       String userId,
       Long todoId,
