@@ -100,6 +100,7 @@ class FocusTimerQaIntegrationTest {
   private static final String LINK_TODO_PATH = "/api/v1/focus-sessions/{sessionId}/todo";
   private static final String STATUS_PATH = "/api/v1/focus-sessions/{sessionId}/status";
   private static final String EXTENSION_PATH = "/api/v1/focus-sessions/{sessionId}/extension";
+  private static final String SESSION_LIST_PATH = "/api/v1/focus-sessions/sessionList";
   private static final String SESSION_DETAIL_PATH =
       "/api/v1/focus-sessions/sessionList/{sessionId}";
   private static final String NON_STANDARD_LINK_TODO_PATH =
@@ -2232,6 +2233,302 @@ class FocusTimerQaIntegrationTest {
     assertThat(countOutboxRows(activeSessionIdB)).isEqualTo(outboxCountBeforeB);
     assertThat(redisTemplate.opsForHash().entries(hashKey(activeSessionIdB)))
         .isEqualTo(redisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-24-1: 주간 목록 조회는 Asia/Seoul 월~일 기간 내 본인 종료 세션만 started_at DESC로 페이징 반환하고 회고·삭제 To-do·버림 순공을 대조한다")
+  void listsOwnEndedSessionsForWeekWithOrderingPaginationReflectionAndDeletedTodo()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long deletedTodoIdA = createTodo(accountA.userId(), "삭제된 주간 할 일");
+    long activeTodoIdA = createTodo(accountA.userId(), "월요일 시작 할 일");
+    jdbcTemplate.update(
+        "UPDATE todos SET deleted_at = ? WHERE todo_id = ?",
+        LocalDateTime.of(2026, 12, 6, 14, 50, 0),
+        deletedTodoIdA);
+
+    String latestIdA =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            deletedTodoIdA,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 12, 6, 14, 30, 0),
+            LocalDateTime.of(2026, 12, 6, 14, 35, 0),
+            179);
+    long recordIdA = insertReflection(latestIdA, 5, "주말 마무리");
+
+    String middleIdA =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            null,
+            FocusSessionStatus.STOPPED,
+            LocalDateTime.of(2026, 12, 2, 1, 0, 0),
+            LocalDateTime.of(2026, 12, 2, 1, 4, 0),
+            125);
+    String earliestIdA =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            activeTodoIdA,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 11, 29, 15, 0, 0),
+            LocalDateTime.of(2026, 11, 29, 15, 5, 0),
+            60);
+    String outOfWeekIdA =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            null,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 11, 29, 14, 59, 59),
+            LocalDateTime.of(2026, 11, 29, 15, 10, 0),
+            300);
+    String sessionIdB =
+        saveEndedSessionFixture(
+            accountB.userId(),
+            null,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 12, 2, 3, 0, 0),
+            LocalDateTime.of(2026, 12, 2, 3, 10, 0),
+            300);
+    Map<String, Object> controlBeforeB = fetchSessionRow(sessionIdB);
+
+    // when
+    MvcResult page0Result =
+        mockMvc
+            .perform(
+                get(SESSION_LIST_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .param("period", "WEEK")
+                    .param("date", "2026-12-02")
+                    .param("page", "0")
+                    .param("size", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.page").value(0))
+            .andExpect(jsonPath("$.data.size").value(2))
+            .andExpect(jsonPath("$.data.totalElements").value(3))
+            .andExpect(jsonPath("$.data.session.length()").value(2))
+            .andExpect(jsonPath("$.data.session[0].sessionId").value(latestIdA))
+            .andExpect(jsonPath("$.data.session[0].status").value("COMPLETED"))
+            .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(2))
+            .andExpect(jsonPath("$.data.session[0].todoTitle").value("삭제된 주간 할 일"))
+            .andExpect(jsonPath("$.data.session[0].recordId").value(recordIdA))
+            .andExpect(jsonPath("$.data.session[0].reflection").value("주말 마무리"))
+            .andExpect(jsonPath("$.data.session[0].endedAt").value("2026-12-06T14:35:00Z"))
+            .andExpect(jsonPath("$.data.session[1].sessionId").value(middleIdA))
+            .andExpect(jsonPath("$.data.session[1].status").value("STOPPED"))
+            .andExpect(jsonPath("$.data.session[1].totalFocusMinutes").value(2))
+            .andExpect(jsonPath("$.data.session[1].endedAt").value("2026-12-02T01:04:00Z"))
+            .andReturn();
+    MvcResult page1Result =
+        mockMvc
+            .perform(
+                get(SESSION_LIST_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .param("period", "WEEK")
+                    .param("date", "2026-12-02")
+                    .param("page", "1")
+                    .param("size", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.page").value(1))
+            .andExpect(jsonPath("$.data.size").value(2))
+            .andExpect(jsonPath("$.data.totalElements").value(3))
+            .andExpect(jsonPath("$.data.session.length()").value(1))
+            .andExpect(jsonPath("$.data.session[0].sessionId").value(earliestIdA))
+            .andExpect(jsonPath("$.data.session[0].todoTitle").value("월요일 시작 할 일"))
+            .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(1))
+            .andReturn();
+
+    // then
+    JsonNode middleItem =
+        objectMapper
+            .readTree(page0Result.getResponse().getContentAsString())
+            .path("data")
+            .path("session")
+            .get(1);
+    assertThat(middleItem.path("todoTitle").isNull()).isTrue();
+    assertThat(middleItem.path("recordId").isNull()).isTrue();
+    assertThat(middleItem.path("reflection").isNull()).isTrue();
+    assertThat(page0Result.getResponse().getContentAsString())
+        .doesNotContain(outOfWeekIdA)
+        .doesNotContain(sessionIdB);
+    assertThat(page1Result.getResponse().getContentAsString())
+        .doesNotContain(outOfWeekIdA)
+        .doesNotContain(sessionIdB);
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(controlBeforeB);
+  }
+
+  @Test
+  @DisplayName("BE-24-1: 집중 세션 목록 조회는 본인의 진행 중 활성 4상태 세션을 제외하고 종료 세션만 반환한다")
+  void excludesAllFourActiveStatesFromSessionList() throws Exception {
+    // given
+    List<String> activeStates = List.of("FOCUSING", "PAUSED", "RESTING", "AWAITING_EXTENSION");
+
+    // when
+    for (String state : activeStates) {
+      PreparedSessionFixture activeFixture = prepareActiveStateFixture(state);
+      drainOutbox();
+      String completedId =
+          saveEndedSessionFixture(
+              activeFixture.account().userId(),
+              null,
+              FocusSessionStatus.COMPLETED,
+              LocalDateTime.of(2026, 10, 13, 0, 30, 0),
+              LocalDateTime.of(2026, 10, 13, 0, 35, 0),
+              300);
+      Map<String, Object> activeBefore = fetchSessionRow(activeFixture.sessionId());
+      Map<Object, Object> redisBefore =
+          redisTemplate.opsForHash().entries(hashKey(activeFixture.sessionId()));
+
+      MvcResult listResult =
+          mockMvc
+              .perform(
+                  get(SESSION_LIST_PATH)
+                      .header(HttpHeaders.AUTHORIZATION, bearer(activeFixture.account()))
+                      .param("period", "DAY")
+                      .param("date", "2026-10-13"))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.success").value(true))
+              .andExpect(jsonPath("$.data.totalElements").value(1))
+              .andExpect(jsonPath("$.data.session.length()").value(1))
+              .andExpect(jsonPath("$.data.session[0].sessionId").value(completedId))
+              .andReturn();
+
+      assertThat(listResult.getResponse().getContentAsString())
+          .doesNotContain(activeFixture.sessionId());
+      assertThat(fetchSessionRow(activeFixture.sessionId())).isEqualTo(activeBefore);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(activeFixture.sessionId())))
+          .isEqualTo(redisBefore);
+    }
+
+    // then
+    assertThat(activeStates).hasSize(4);
+  }
+
+  @Test
+  @DisplayName("BE-24-1: DAY·MONTH 목록 조회는 Asia/Seoul 날짜 경계를 started_at 기준으로 필터링해 반환한다")
+  void filtersSessionListByDayAndMonthUsingKstStartedAtBoundaries() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    String prevMonthLastSecondId =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            null,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 11, 30, 14, 59, 59),
+            LocalDateTime.of(2026, 11, 30, 15, 5, 0),
+            300);
+    String decFirstLastSecondId =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            null,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 12, 1, 14, 59, 59),
+            LocalDateTime.of(2026, 12, 1, 15, 10, 0),
+            600);
+    String decSecondMidnightCrossDayEndId =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            null,
+            FocusSessionStatus.STOPPED,
+            LocalDateTime.of(2026, 12, 1, 15, 0, 0),
+            LocalDateTime.of(2026, 12, 2, 15, 10, 0),
+            600);
+    String nextMonthFirstSecondId =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            null,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 12, 31, 15, 0, 0),
+            LocalDateTime.of(2026, 12, 31, 15, 10, 0),
+            600);
+
+    // when
+    MvcResult dayResult =
+        mockMvc
+            .perform(
+                get(SESSION_LIST_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .param("period", "DAY")
+                    .param("date", "2026-12-02"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.totalElements").value(1))
+            .andExpect(
+                jsonPath("$.data.session[0].sessionId").value(decSecondMidnightCrossDayEndId))
+            .andReturn();
+    MvcResult monthResult =
+        mockMvc
+            .perform(
+                get(SESSION_LIST_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .param("period", "MONTH")
+                    .param("date", "2026-12-02"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.totalElements").value(2))
+            .andExpect(
+                jsonPath("$.data.session[0].sessionId").value(decSecondMidnightCrossDayEndId))
+            .andExpect(jsonPath("$.data.session[1].sessionId").value(decFirstLastSecondId))
+            .andReturn();
+
+    // then
+    assertThat(dayResult.getResponse().getContentAsString())
+        .doesNotContain(prevMonthLastSecondId)
+        .doesNotContain(decFirstLastSecondId)
+        .doesNotContain(nextMonthFirstSecondId);
+    assertThat(monthResult.getResponse().getContentAsString())
+        .doesNotContain(prevMonthLastSecondId)
+        .doesNotContain(nextMonthFirstSecondId);
+  }
+
+  private String saveEndedSessionFixture(
+      String userId,
+      Long todoId,
+      FocusSessionStatus status,
+      LocalDateTime startedAtUtc,
+      LocalDateTime endedAtUtc,
+      long focusSeconds) {
+    String sessionId = "session_" + java.util.UUID.randomUUID().toString().replace("-", "");
+    FocusSession session = new FocusSession(sessionId, userId, todoId, 1, 1500, 300, startedAtUtc);
+    ReflectionTestUtils.setField(session, "status", status);
+    ReflectionTestUtils.setField(session, "updatedAt", endedAtUtc);
+    ReflectionTestUtils.setField(session, "lastSeenAt", endedAtUtc);
+    focusSessionRepository.saveAndFlush(session);
+
+    FocusRound round = new FocusRound(sessionId, 1, 1500, 300, startedAtUtc);
+    if (status == FocusSessionStatus.COMPLETED) {
+      ReflectionTestUtils.setField(round, "focusCompletedAt", endedAtUtc);
+    }
+    ReflectionTestUtils.setField(round, "endedAt", endedAtUtc);
+    FocusRound savedRound = focusRoundRepository.saveAndFlush(round);
+    saveClosedInterval(
+        savedRound.getId(),
+        FocusIntervalKind.FOCUS,
+        startedAtUtc,
+        startedAtUtc.plusSeconds(focusSeconds));
+    return sessionId;
+  }
+
+  private long insertReflection(String sessionId, int focusScore, String note) {
+    LocalDateTime nowUtc = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    jdbcTemplate.update(
+        "INSERT INTO focus_reflections (session_id, focus_score, other_distraction, note, "
+            + "created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?)",
+        sessionId,
+        focusScore,
+        note,
+        nowUtc,
+        nowUtc);
+    Long recordId =
+        jdbcTemplate.queryForObject(
+            "SELECT focus_reflections_id FROM focus_reflections WHERE session_id = ?",
+            Long.class,
+            sessionId);
+    return recordId == null ? -1L : recordId;
   }
 
   private void saveClosedInterval(
