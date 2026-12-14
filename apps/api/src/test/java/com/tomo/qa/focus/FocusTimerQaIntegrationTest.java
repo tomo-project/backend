@@ -6279,6 +6279,187 @@ class FocusTimerQaIntegrationTest {
     assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-31: 정상 폴링만 last_seen·version·Outbox를 원자 저장하고 updated_at을 유지하며 실패·타 기능 요청은 갱신하지 않는다")
+  void updatesContactAtomicallyOnlyOnValidActivePollsWithoutChangingUpdatedAt() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String secondDeviceTokenA = issueAdditionalDeviceToken(accountA.userId());
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> initialSessionA = fetchSessionRow(sessionIdA);
+    long initialUpdatedAtA = toEpochMillis(initialSessionA.get("updated_at"));
+    long initialVersionA = ((Number) initialSessionA.get("event_version")).longValue();
+    int initialOutboxCountA = countOutboxRows(sessionIdA);
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+
+    // when
+    Instant firstPollAt = BASE_NOW.plusSeconds(30);
+    clock.set(firstPollAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA));
+
+    Instant secondPollAt = BASE_NOW.plusSeconds(60);
+    clock.set(secondPollAt);
+    mockMvc
+        .perform(
+            get(ACTIVE_SESSION_PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + secondDeviceTokenA))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA));
+
+    Map<String, Object> afterPollsSessionA = fetchSessionRow(sessionIdA);
+    long versionAfterPolls = ((Number) afterPollsSessionA.get("event_version")).longValue();
+    int outboxCountAfterPolls = countOutboxRows(sessionIdA);
+
+    clock.set(BASE_NOW.plusSeconds(90));
+    mockMvc.perform(get(ACTIVE_SESSION_PATH)).andExpect(status().isUnauthorized());
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "RESUME"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+    mockMvc
+        .perform(get("/api/v1/todos").header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            get(SESSION_LIST_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .param("period", "WEEK")
+                .param("date", "2026-10-13"))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            get(STATISTICS_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .param("period", "DAY")
+                .param("date", "2026-10-13"))
+        .andExpect(status().isOk());
+
+    drainOutbox();
+
+    // then
+    Map<String, Object> finalSessionA = fetchSessionRow(sessionIdA);
+    assertThat(versionAfterPolls).isEqualTo(initialVersionA + 2L);
+    assertThat(outboxCountAfterPolls).isEqualTo(initialOutboxCountA + 2);
+    assertThat(((Number) finalSessionA.get("event_version")).longValue())
+        .isEqualTo(versionAfterPolls);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountAfterPolls);
+    assertThat(toEpochMillis(finalSessionA.get("last_seen_at")))
+        .isEqualTo(secondPollAt.toEpochMilli());
+    assertThat(toEpochMillis(finalSessionA.get("updated_at"))).isEqualTo(initialUpdatedAtA);
+    Map<Object, Object> finalRedisHashA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(finalRedisHashA.get("last_seen_at"))
+        .isEqualTo(Long.toString(secondPollAt.toEpochMilli()));
+    assertThat(finalRedisHashA.get("event_version")).isEqualTo(Long.toString(versionAfterPolls));
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB))).isEqualTo(beforeRedisHashB);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-31: 다중 탭·기기 반복 폴링과 지연 작업자 적체에서도 최신 접속·버전이 보존되고 일괄 전달 후 Redis가 수렴한다")
+  void handlesConcurrentMultiTabPollingAndDelayedOutboxBacklogWithoutLosingLatestContact()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String secondDeviceTokenA = issueAdditionalDeviceToken(accountA.userId());
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> initialSessionA = fetchSessionRow(sessionIdA);
+    long initialUpdatedAtA = toEpochMillis(initialSessionA.get("updated_at"));
+    long initialVersionA = ((Number) initialSessionA.get("event_version")).longValue();
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+
+    int rounds = 10;
+    int expectedTotalPolls = rounds * 2;
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    Instant lastPollAt = BASE_NOW;
+
+    // when
+    try {
+      for (int step = 1; step <= rounds; step++) {
+        lastPollAt = BASE_NOW.plusSeconds(step * 30L);
+        clock.set(lastPollAt);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        Callable<Integer> device1Task =
+            () -> {
+              assertThat(startLatch.await(10, TimeUnit.SECONDS)).isTrue();
+              return mockMvc
+                  .perform(
+                      get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+                  .andReturn()
+                  .getResponse()
+                  .getStatus();
+            };
+        Callable<Integer> device2Task =
+            () -> {
+              assertThat(startLatch.await(10, TimeUnit.SECONDS)).isTrue();
+              return mockMvc
+                  .perform(
+                      get(ACTIVE_SESSION_PATH)
+                          .header(HttpHeaders.AUTHORIZATION, "Bearer " + secondDeviceTokenA))
+                  .andReturn()
+                  .getResponse()
+                  .getStatus();
+            };
+        Future<Integer> future1 = executor.submit(device1Task);
+        Future<Integer> future2 = executor.submit(device2Task);
+        startLatch.countDown();
+        assertThat(future1.get(15, TimeUnit.SECONDS)).isEqualTo(200);
+        assertThat(future2.get(15, TimeUnit.SECONDS)).isEqualTo(200);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+
+    Integer pendingBacklogBeforeDrain =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_session_outbox "
+                + "WHERE session_id = ? AND status = 'PENDING'",
+            Integer.class,
+            sessionIdA);
+    drainOutbox();
+
+    // then
+    Map<String, Object> finalSessionA = fetchSessionRow(sessionIdA);
+    long finalVersionA = ((Number) finalSessionA.get("event_version")).longValue();
+    Integer remainingPendingAfterDrain =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_session_outbox "
+                + "WHERE session_id = ? AND status <> 'COMPLETED'",
+            Integer.class,
+            sessionIdA);
+    assertThat(pendingBacklogBeforeDrain).isEqualTo(expectedTotalPolls);
+    assertThat(finalVersionA).isEqualTo(initialVersionA + expectedTotalPolls);
+    assertThat(toEpochMillis(finalSessionA.get("last_seen_at")))
+        .isEqualTo(lastPollAt.toEpochMilli());
+    assertThat(toEpochMillis(finalSessionA.get("updated_at"))).isEqualTo(initialUpdatedAtA);
+    assertThat(remainingPendingAfterDrain).isZero();
+    Map<Object, Object> finalRedisHashA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(finalRedisHashA.get("last_seen_at"))
+        .isEqualTo(Long.toString(lastPollAt.toEpochMilli()));
+    assertThat(finalRedisHashA.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(lastPollAt.toEpochMilli() + 300_000L));
+    assertThat(finalRedisHashA.get("event_version")).isEqualTo(Long.toString(finalVersionA));
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
   private static int computeRedisClusterSlot(String key) {
     int start = key.indexOf('{');
     String target = key;
