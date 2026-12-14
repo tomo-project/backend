@@ -6460,6 +6460,200 @@ class FocusTimerQaIntegrationTest {
     assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-32: AWAITING_EXTENSION 동시 연장 2건은 1건만 200·나머지는 409로 거부하고 응답 손실 후 즉시 재시도도 409로 거부한다")
+  void allowsSingleConcurrentExtensionAndRejectsImmediateRetryWith409() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 1, 5, 1, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+
+    Instant awaitingAt = BASE_NOW.plusSeconds(60);
+    clock.set(awaitingAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"));
+    drainOutbox();
+
+    Instant extendAt = BASE_NOW.plusSeconds(70);
+    clock.set(extendAt);
+    String requestBody = objectMapper.writeValueAsString(Map.of("extensionMinute", 5));
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    CountDownLatch startLatch = new CountDownLatch(1);
+
+    // when
+    try {
+      Callable<StartOutcome> extendTask =
+          () -> {
+            assertThat(startLatch.await(10, TimeUnit.SECONDS)).isTrue();
+            MvcResult result =
+                mockMvc
+                    .perform(
+                        post(EXTENSION_PATH, sessionIdA)
+                            .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(requestBody))
+                    .andReturn();
+            int status = result.getResponse().getStatus();
+            JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+            return new StartOutcome(status, body.path("error").path("code").asText(""), "");
+          };
+      Future<StartOutcome> future1 = executor.submit(extendTask);
+      Future<StartOutcome> future2 = executor.submit(extendTask);
+      startLatch.countDown();
+      List<StartOutcome> outcomes =
+          List.of(future1.get(15, TimeUnit.SECONDS), future2.get(15, TimeUnit.SECONDS));
+
+      // then
+      assertThat(outcomes.stream().filter(outcome -> outcome.status() == 200).count()).isEqualTo(1);
+      assertThat(
+              outcomes.stream()
+                  .filter(
+                      outcome ->
+                          outcome.status() == 409
+                              && "FOCUS_SESSION_EXTENSION_CONFLICT".equals(outcome.errorCode()))
+                  .count())
+          .isEqualTo(1);
+    } finally {
+      executor.shutdownNow();
+    }
+
+    drainOutbox();
+    Map<String, Object> afterExtendSessionA = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> roundsAfterExtend = fetchRoundRows(sessionIdA);
+    List<Map<String, Object>> intervalsAfterExtend = fetchIntervalRows(sessionIdA);
+    int outboxCountAfterExtend = countOutboxRows(sessionIdA);
+    assertThat(afterExtendSessionA.get("status")).isEqualTo("FOCUSING");
+    assertThat(((Number) roundsAfterExtend.get(0).get("planned_focus_seconds")).intValue())
+        .isEqualTo(360);
+    assertThat(intervalsAfterExtend.stream().filter(row -> row.get("ended_at") == null).count())
+        .isEqualTo(1);
+
+    // when
+    clock.set(extendAt.plusSeconds(5));
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_EXTENSION_CONFLICT"));
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(afterExtendSessionA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountAfterExtend);
+    Map<Object, Object> redisHashA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(redisHashA.get("last_seen_at")).isEqualTo(Long.toString(extendAt.toEpochMilli()));
+    assertThat(redisHashA.get("event_version"))
+        .isEqualTo(Long.toString(((Number) afterExtendSessionA.get("event_version")).longValue()));
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB))).isEqualTo(beforeRedisHashB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-32: 다음 AWAITING_EXTENSION 도달 후 동일 연장 본문 재전송은 새 연장으로 200 처리되고 분 범위·누적 초 오버플로는 400으로 거부한다")
+  void processesDelayedExtensionResendAtNextAwaitingAndRejectsRangeAndOverflowWith400()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 1, 5, 1, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    String sameBody = objectMapper.writeValueAsString(Map.of("extensionMinute", 5));
+
+    clock.set(BASE_NOW.plusSeconds(60));
+    fetchActiveSession(accountA);
+    clock.set(BASE_NOW.plusSeconds(70));
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(sameBody))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    clock.set(BASE_NOW.plusSeconds(220));
+    fetchActiveSession(accountA);
+    Instant nextAwaitingAt = BASE_NOW.plusSeconds(370);
+    clock.set(nextAwaitingAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"));
+    drainOutbox();
+
+    // when
+    Instant delayedResendAt = BASE_NOW.plusSeconds(380);
+    clock.set(delayedResendAt);
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(sameBody))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data").doesNotExist());
+    drainOutbox();
+
+    // then
+    Map<String, Object> afterSecondExtend = fetchSessionRow(sessionIdA);
+    assertThat(afterSecondExtend.get("status")).isEqualTo("FOCUSING");
+    assertThat(((Number) fetchRoundRows(sessionIdA).get(0).get("planned_focus_seconds")).intValue())
+        .isEqualTo(660);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA)).get("last_seen_at"))
+        .isEqualTo(Long.toString(delayedResendAt.toEpochMilli()));
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(530));
+    fetchActiveSession(accountA);
+    Instant thirdAwaitingAt = BASE_NOW.plusSeconds(680);
+    clock.set(thirdAwaitingAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"));
+    drainOutbox();
+
+    Map<String, Object> beforeInvalidSessionA = fetchSessionRow(sessionIdA);
+    int beforeInvalidOutboxCount = countOutboxRows(sessionIdA);
+    clock.set(BASE_NOW.plusSeconds(690));
+
+    for (int invalidMinute : List.of(0, -1, 35_791_395, 35_791_384)) {
+      mockMvc
+          .perform(
+              post(EXTENSION_PATH, sessionIdA)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      objectMapper.writeValueAsString(Map.of("extensionMinute", invalidMinute))))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(beforeInvalidSessionA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(beforeInvalidOutboxCount);
+    assertThat(((Number) fetchRoundRows(sessionIdA).get(0).get("planned_focus_seconds")).intValue())
+        .isEqualTo(660);
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
   private static int computeRedisClusterSlot(String key) {
     int start = key.indexOf('{');
     String target = key;
