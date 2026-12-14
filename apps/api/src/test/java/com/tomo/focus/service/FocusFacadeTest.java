@@ -2,6 +2,8 @@ package com.tomo.focus.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -23,6 +25,7 @@ import com.tomo.focus.service.model.FocusSessionPeriod;
 import com.tomo.focus.service.model.FocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionSummaryItem;
 import com.tomo.focus.service.model.FocusSessionSummaryPage;
+import com.tomo.focus.service.model.FocusSessionTodoLinkOutcome;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import com.tomo.focus.service.query.FocusSessionListQuery;
 import com.tomo.todo.exception.TodoErrorCode;
@@ -353,18 +356,22 @@ class FocusFacadeTest {
             5,
             4,
             OffsetDateTime.of(2026, 10, 6, 1, 0, 0, 0, ZoneOffset.UTC));
-    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
-    when(focusCommandService.getSessionForTodoLink(command)).thenReturn(expected);
     when(todoFocusQueryService.getTodoFocusAccess(USER_ID, 1L))
         .thenReturn(TodoFocusAccess.AVAILABLE);
+    when(focusStatusCommandService.linkTodo(eq(command), any(Runnable.class)))
+        .thenAnswer(
+            invocation -> {
+              invocation.getArgument(1, Runnable.class).run();
+              return new FocusSessionTodoLinkOutcome(expected, false);
+            });
 
     // when
     FocusSessionTodoLinkResult result = focusFacade.linkTodo(command);
 
     // then
     assertThat(result).isEqualTo(expected);
-    verify(userFocusSessionLockService).lockUser(USER_ID);
-    verify(focusCommandService).linkTodo(command);
+    verify(todoFocusQueryService).getTodoFocusAccess(USER_ID, 1L);
+    verify(focusStatusCommandService).linkTodo(eq(command), any(Runnable.class));
   }
 
   @Test
@@ -373,18 +380,14 @@ class FocusFacadeTest {
     // given
     LinkFocusSessionTodoCommand command =
         new LinkFocusSessionTodoCommand(USER_ID, "session_01J9ABCDEF", 1L);
-    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
-    when(focusCommandService.getSessionForTodoLink(command))
-        .thenReturn(
-            new FocusSessionTodoLinkResult(
-                command.sessionId(),
-                FocusSessionStatus.FOCUSING,
-                25,
-                5,
-                4,
-                OffsetDateTime.now(ZoneOffset.UTC)));
     when(todoFocusQueryService.getTodoFocusAccess(USER_ID, 1L))
         .thenThrow(new BusinessException(TodoErrorCode.TODO_NOT_FOUND));
+    when(focusStatusCommandService.linkTodo(eq(command), any(Runnable.class)))
+        .thenAnswer(
+            invocation -> {
+              invocation.getArgument(1, Runnable.class).run();
+              return new FocusSessionTodoLinkOutcome(null, false);
+            });
 
     // when
     Throwable thrown = catchThrowable(() -> focusFacade.linkTodo(command));
@@ -395,7 +398,6 @@ class FocusFacadeTest {
             BusinessException.class,
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(TodoErrorCode.TODO_NOT_FOUND));
-    verify(focusCommandService, org.mockito.Mockito.never()).linkTodo(command);
   }
 
   @Test
@@ -404,18 +406,14 @@ class FocusFacadeTest {
     // given
     LinkFocusSessionTodoCommand command =
         new LinkFocusSessionTodoCommand(USER_ID, "session_01J9ABCDEF", 1L);
-    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
-    when(focusCommandService.getSessionForTodoLink(command))
-        .thenReturn(
-            new FocusSessionTodoLinkResult(
-                command.sessionId(),
-                FocusSessionStatus.FOCUSING,
-                25,
-                5,
-                4,
-                OffsetDateTime.now(ZoneOffset.UTC)));
     when(todoFocusQueryService.getTodoFocusAccess(USER_ID, 1L))
         .thenReturn(TodoFocusAccess.FORBIDDEN);
+    when(focusStatusCommandService.linkTodo(eq(command), any(Runnable.class)))
+        .thenAnswer(
+            invocation -> {
+              invocation.getArgument(1, Runnable.class).run();
+              return new FocusSessionTodoLinkOutcome(null, false);
+            });
 
     // when
     Throwable thrown = catchThrowable(() -> focusFacade.linkTodo(command));
@@ -427,7 +425,28 @@ class FocusFacadeTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN));
-    verify(focusCommandService, org.mockito.Mockito.never()).linkTodo(command);
+  }
+
+  @Test
+  @DisplayName("복구 기한이 지난 세션의 To-do 연결 요청은 FOCUS_SESSION_TODO_LINK_CONFLICT로 거부한다")
+  void rejectsTodoLinkAfterRecoveryDeadline() {
+    // given
+    LinkFocusSessionTodoCommand command =
+        new LinkFocusSessionTodoCommand(USER_ID, "session_01J9ABCDEF", 1L);
+    when(focusStatusCommandService.linkTodo(eq(command), any(Runnable.class)))
+        .thenReturn(new FocusSessionTodoLinkOutcome(null, true));
+
+    // when
+    Throwable thrown = catchThrowable(() -> focusFacade.linkTodo(command));
+
+    // then
+    assertThat(thrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode())
+                    .isEqualTo(FocusErrorCode.FOCUS_SESSION_TODO_LINK_CONFLICT));
+    verifyNoInteractions(todoFocusQueryService);
   }
 
   @Test

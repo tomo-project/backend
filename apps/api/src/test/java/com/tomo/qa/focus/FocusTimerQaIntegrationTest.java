@@ -6886,6 +6886,269 @@ class FocusTimerQaIntegrationTest {
     assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
   }
 
+  @Test
+  @DisplayName("BE-EDGE-43: last_seen+299.999초에는 status·extension·todo 연결 변경 API가 모두 200으로 정상 반영된다")
+  void allowsMutationApisAt299999MsBeforeDeadlineAndUpdatesContact() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountStatus = createActiveAccount();
+    TestAccount accountExtend = createActiveAccount();
+    TestAccount accountTodo = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String statusSessionId = startSession(accountStatus, 25, 5, 2, null);
+    String extendSessionId = startSession(accountExtend, 1, 5, 1, null);
+    String todoSessionId = startSession(accountTodo, 25, 5, 2, null);
+    long todoId = createTodo(accountTodo.userId(), "만료 직전 연결 할 일");
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+
+    Instant statusLastSeen = BASE_NOW;
+    Instant todoLastSeen = BASE_NOW;
+    Instant extendLastSeen = BASE_NOW.plusSeconds(60);
+    clock.set(extendLastSeen);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExtend)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"));
+    drainOutbox();
+
+    // when
+    Instant statusAt = statusLastSeen.plusMillis(299_999L);
+    clock.set(statusAt);
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, statusSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountStatus))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("PAUSED"));
+
+    Instant todoAt = todoLastSeen.plusMillis(299_999L);
+    clock.set(todoAt);
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, todoSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountTodo))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", todoId))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true));
+
+    Instant extendAt = extendLastSeen.plusMillis(299_999L);
+    clock.set(extendAt);
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, extendSessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountExtend))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 5))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(statusSessionId).get("status")).isEqualTo("PAUSED");
+    assertThat(toEpochMillis(fetchSessionRow(statusSessionId).get("last_seen_at")))
+        .isEqualTo(statusAt.toEpochMilli());
+    assertThat(redisTemplate.opsForHash().entries(hashKey(statusSessionId)).get("last_seen_at"))
+        .isEqualTo(Long.toString(statusAt.toEpochMilli()));
+
+    assertThat(fetchSessionRow(todoSessionId).get("todo_id")).isEqualTo(todoId);
+    assertThat(toEpochMillis(fetchSessionRow(todoSessionId).get("last_seen_at")))
+        .isEqualTo(todoAt.toEpochMilli());
+    assertThat(redisTemplate.opsForHash().entries(hashKey(todoSessionId)).get("last_seen_at"))
+        .isEqualTo(Long.toString(todoAt.toEpochMilli()));
+
+    assertThat(fetchSessionRow(extendSessionId).get("status")).isEqualTo("FOCUSING");
+    assertThat(toEpochMillis(fetchSessionRow(extendSessionId).get("last_seen_at")))
+        .isEqualTo(extendAt.toEpochMilli());
+    assertThat(redisTemplate.opsForHash().entries(hashKey(extendSessionId)).get("last_seen_at"))
+        .isEqualTo(Long.toString(extendAt.toEpochMilli()));
+
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB))).isEqualTo(beforeRedisHashB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-43: last_seen+300.000초·300.001초에는 정산과 삭제 Outbox 저장 후 active는 200 null, 변경 API는 각 409로 거부한다")
+  void settlesAndRejectsMutationApisAt300000MsAnd300001MsWithDeleteOutbox() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountB = createActiveAccount();
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+
+    // when & then
+    for (long offsetMillis : List.of(300_000L, 300_001L)) {
+      clock.set(BASE_NOW);
+      TestAccount accountActive = createActiveAccount();
+      TestAccount accountStatus = createActiveAccount();
+      TestAccount accountExtend = createActiveAccount();
+      TestAccount accountTodo = createActiveAccount();
+
+      String activeSessionId = startSession(accountActive, 25, 5, 2, null);
+      String statusSessionId = startSession(accountStatus, 25, 5, 2, null);
+      String extendSessionId = startSession(accountExtend, 1, 5, 1, null);
+      String todoSessionId = startSession(accountTodo, 25, 5, 2, null);
+      long todoId = createTodo(accountTodo.userId(), "만료 경계 연결 거부 할 일");
+      drainOutbox();
+
+      Instant extendLastSeen = BASE_NOW.plusSeconds(60);
+      clock.set(extendLastSeen);
+      mockMvc
+          .perform(
+              get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountExtend)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"));
+      drainOutbox();
+
+      Instant baseBoundaryAt = BASE_NOW.plusMillis(offsetMillis);
+      clock.set(baseBoundaryAt);
+      mockMvc
+          .perform(
+              get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountActive)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.session").doesNotExist());
+
+      mockMvc
+          .perform(
+              patch(STATUS_PATH, statusSessionId)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountStatus))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+      mockMvc
+          .perform(
+              patch(LINK_TODO_PATH, todoSessionId)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountTodo))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("todoId", todoId))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_TODO_LINK_CONFLICT"));
+
+      clock.set(extendLastSeen.plusMillis(offsetMillis));
+      mockMvc
+          .perform(
+              post(EXTENSION_PATH, extendSessionId)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountExtend))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 5))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.error.code").value("FOCUS_SESSION_EXTENSION_CONFLICT"));
+
+      drainOutbox();
+
+      assertThat(fetchSessionRow(activeSessionId).get("status")).isEqualTo("STOPPED");
+      assertThat(countDeleteOutboxRows(activeSessionId)).isEqualTo(1);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(activeSessionId))).isEmpty();
+
+      assertThat(fetchSessionRow(statusSessionId).get("status")).isEqualTo("STOPPED");
+      assertThat(countDeleteOutboxRows(statusSessionId)).isEqualTo(1);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(statusSessionId))).isEmpty();
+
+      Map<String, Object> expiredTodoSession = fetchSessionRow(todoSessionId);
+      assertThat(expiredTodoSession.get("status")).isEqualTo("STOPPED");
+      assertThat(expiredTodoSession.get("todo_id")).isNull();
+      assertThat(countDeleteOutboxRows(todoSessionId)).isEqualTo(1);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(todoSessionId))).isEmpty();
+
+      assertThat(fetchSessionRow(extendSessionId).get("status")).isEqualTo("COMPLETED");
+      assertThat(countDeleteOutboxRows(extendSessionId)).isEqualTo(1);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(extendSessionId))).isEmpty();
+    }
+
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-43: 실패한 인증·입력 오류 및 타 기능 GET 요청은 복구 기한을 연장하지 않아 원래 tL+300초에 만료된다")
+  void doesNotExtendRecoveryDeadlineOnFailedAuthInvalidInputOrUnrelatedGetRequests()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionA = fetchSessionRow(sessionIdA);
+    int beforeOutboxCountA = countOutboxRows(sessionIdA);
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+
+    // when
+    clock.set(BASE_NOW.plusSeconds(200));
+    mockMvc.perform(get(ACTIVE_SESSION_PATH)).andExpect(status().isUnauthorized());
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "INVALID"))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 0))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", 0))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    mockMvc
+        .perform(get("/api/v1/todos").header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            get(SESSION_LIST_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .param("period", "WEEK")
+                .param("date", "2026-10-13"))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            get(STATISTICS_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .param("period", "DAY")
+                .param("date", "2026-10-13"))
+        .andExpect(status().isOk());
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(beforeSessionA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(beforeOutboxCountA);
+
+    // when
+    clock.set(BASE_NOW.plusMillis(300_000L));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session").doesNotExist());
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA).get("status")).isEqualTo("STOPPED");
+    assertThat(countDeleteOutboxRows(sessionIdA)).isEqualTo(1);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEmpty();
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
   private static int computeRedisClusterSlot(String key) {
     int start = key.indexOf('{');
     String target = key;

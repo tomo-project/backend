@@ -19,6 +19,7 @@ import com.tomo.focus.service.model.FocusSessionStatusChangeOutcome;
 import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
 import com.tomo.focus.service.model.FocusSessionSummaryItem;
 import com.tomo.focus.service.model.FocusSessionSummaryPage;
+import com.tomo.focus.service.model.FocusSessionTodoLinkOutcome;
 import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import com.tomo.focus.service.query.FocusSessionListQuery;
 import com.tomo.todo.service.TodoFocusQueryService;
@@ -200,9 +201,8 @@ public class FocusFacade {
    *
    * @param command 집중 세션과 연결할 To-do 입력 값
    * @return To-do 연결 후 집중 세션 정보
-   * @throws BusinessException 세션이 없거나 권한이 없거나 To-do 접근이 불가능하거나 세션이 종료된 경우
+   * @throws BusinessException 세션이 없거나 권한이 없거나 To-do 접근이 불가능하거나 세션이 종료·만료된 경우
    */
-  @Transactional
   public FocusSessionTodoLinkResult linkTodo(LinkFocusSessionTodoCommand command) {
     if (command == null) {
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
@@ -210,17 +210,20 @@ public class FocusFacade {
     if (command.userId() == null || command.userId().isBlank()) {
       throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
     }
-    if (!userFocusSessionLockService.lockUser(command.userId())) {
-      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
+    FocusSessionTodoLinkOutcome outcome =
+        focusStatusCommandService.linkTodo(
+            command,
+            () -> {
+              TodoFocusAccess todoFocusAccess =
+                  todoFocusQueryService.getTodoFocusAccess(command.userId(), command.todoId());
+              if (todoFocusAccess == TodoFocusAccess.FORBIDDEN) {
+                throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
+              }
+            });
+    if (outcome.recoveryExpired()) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_CONFLICT);
     }
-    FocusSessionTodoLinkResult sessionResult = focusCommandService.getSessionForTodoLink(command);
-    TodoFocusAccess todoFocusAccess =
-        todoFocusQueryService.getTodoFocusAccess(command.userId(), command.todoId());
-    if (todoFocusAccess == TodoFocusAccess.FORBIDDEN) {
-      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
-    }
-    focusCommandService.linkTodo(command);
-    return sessionResult;
+    return outcome.result();
   }
 
   /**

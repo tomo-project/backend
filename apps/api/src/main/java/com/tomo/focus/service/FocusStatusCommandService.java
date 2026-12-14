@@ -16,10 +16,13 @@ import com.tomo.focus.repository.FocusRoundRepository;
 import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
 import com.tomo.focus.service.command.ExtendFocusSessionCommand;
+import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.model.ActiveFocusSessionDetails;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionStatusChangeOutcome;
 import com.tomo.focus.service.model.FocusSessionStatusChangeResult;
+import com.tomo.focus.service.model.FocusSessionTodoLinkOutcome;
+import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Clock;
 import java.time.Duration;
@@ -37,6 +40,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class FocusStatusCommandService {
   static final long RECOVERY_TIMEOUT_SECONDS = 300;
+  private static final List<FocusSessionStatus> TERMINAL_STATUSES =
+      List.of(FocusSessionStatus.COMPLETED, FocusSessionStatus.STOPPED);
   private static final List<FocusSessionStatus> ACTIVE_STATUSES =
       List.of(
           FocusSessionStatus.FOCUSING,
@@ -289,6 +294,64 @@ public class FocusStatusCommandService {
     session = recordSuccessfulContact(session, now);
     outboxPublisher.publish(session, now);
     return false;
+  }
+
+  /**
+   * 복구 기한을 잠금 내부에서 먼저 검증한 뒤 활성 집중 세션에 To-do를 연결하고 접속 정보와 Outbox를 원자적으로 기록한다.
+   *
+   * @param command 세션 소유자, 세션 ID와 연결할 To-do ID
+   * @param todoAccessValidator To-do 존재·소유권 검증 동작
+   * @return To-do 연결 결과 또는 복구 기한 만료 여부
+   * @throws BusinessException 요청·소유권·세션 상태 또는 To-do 접근 권한이 유효하지 않은 경우
+   */
+  @Transactional
+  public FocusSessionTodoLinkOutcome linkTodo(
+      LinkFocusSessionTodoCommand command, Runnable todoAccessValidator) {
+    validateTodoLink(command);
+    if (!userFocusSessionLockService.lockUser(command.userId())) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
+    }
+
+    FocusSession session =
+        focusSessionRepository
+            .findByIdForUpdate(command.sessionId())
+            .orElseThrow(() -> new BusinessException(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
+    if (!session.getUserId().equals(command.userId())) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
+    }
+    if (session.getStatus().isTerminal()) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_CONFLICT);
+    }
+
+    LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MILLIS);
+    if (!now.isBefore(session.getLastSeenAt().plusSeconds(RECOVERY_TIMEOUT_SECONDS))) {
+      FocusSessionTimeline expiredTimeline = loadTimeline(session);
+      finalizeExpiredSession(session, expiredTimeline.rounds(), expiredTimeline.intervals(), now);
+      return new FocusSessionTodoLinkOutcome(null, true);
+    }
+
+    todoAccessValidator.run();
+    int updatedCount =
+        focusSessionRepository.updateTodoId(
+            command.sessionId(), command.userId(), command.todoId(), now, TERMINAL_STATUSES);
+    if (updatedCount != 1) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_CONFLICT);
+    }
+    session = recordSuccessfulContact(session, now);
+    outboxPublisher.publish(session, now);
+    return new FocusSessionTodoLinkOutcome(FocusSessionTodoLinkResult.from(session), false);
+  }
+
+  private static void validateTodoLink(LinkFocusSessionTodoCommand command) {
+    if (command == null
+        || command.userId() == null
+        || command.userId().isBlank()
+        || command.sessionId() == null
+        || command.sessionId().isBlank()
+        || command.todoId() == null
+        || command.todoId() <= 0) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
   }
 
   private FocusSessionTimeline loadTimeline(FocusSession session) {
