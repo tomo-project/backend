@@ -6150,6 +6150,135 @@ class FocusTimerQaIntegrationTest {
     assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-30: Redis 지속 장애 시 5·10·20·40·80초 지수 재시도 후 6회차 실패에서 retry_count=6 FAILED로 보존된다")
+  void exhaustsExponentialBackoffRetriesAndPreservesFailedOutboxRow() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Map<Object, Object> beforeRedisHashB = redisTemplate.opsForHash().entries(hashKey(sessionIdB));
+
+    Scheduled scheduledAnnotation =
+        FocusSessionOutboxScheduler.class.getMethod("processOutbox").getAnnotation(Scheduled.class);
+    assertThat(scheduledAnnotation).isNotNull();
+    assertThat(scheduledAnnotation.fixedDelay()).isEqualTo(5000L);
+
+    Instant cursor = BASE_NOW.plusSeconds(60);
+    clock.set(cursor);
+    updateSessionStatus(accountA, sessionIdA, "PAUSE");
+    long pausedVersionA = ((Number) fetchSessionRow(sessionIdA).get("event_version")).longValue();
+    Map<String, Object> initialOutbox = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(((Number) initialOutbox.get("retry_count")).intValue()).isZero();
+    assertThat(initialOutbox.get("status")).isEqualTo("PENDING");
+
+    doThrow(new RedisConnectionFailureException("Redis persistent outage"))
+        .when(redisClient)
+        .syncSession(eq(sessionIdA), any(), anyLong(), any());
+
+    long[] expectedDelays = {5L, 10L, 20L, 40L, 80L};
+
+    // when
+    for (int attempt = 1; attempt <= expectedDelays.length; attempt++) {
+      clock.set(cursor);
+      runOutboxWorkerOnce();
+
+      Map<String, Object> row = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+      long expectedNextRetryMillis = cursor.plusSeconds(expectedDelays[attempt - 1]).toEpochMilli();
+      assertThat(row.get("status")).isEqualTo("PENDING");
+      assertThat(((Number) row.get("retry_count")).intValue()).isEqualTo(attempt);
+      assertThat(toEpochMillis(row.get("next_retry_at"))).isEqualTo(expectedNextRetryMillis);
+      assertThat(row.get("last_error")).isEqualTo("RedisConnectionFailureException");
+
+      clock.set(Instant.ofEpochMilli(expectedNextRetryMillis - 1L));
+      assertThat(claimService.claimBatch()).isEmpty();
+      cursor = Instant.ofEpochMilli(expectedNextRetryMillis);
+    }
+
+    clock.set(cursor);
+    runOutboxWorkerOnce();
+
+    // then
+    Map<String, Object> failedRow = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(failedRow.get("status")).isEqualTo("FAILED");
+    assertThat(((Number) failedRow.get("retry_count")).intValue()).isEqualTo(6);
+    assertThat(failedRow.get("claim_token")).isNull();
+    assertThat(failedRow.get("lease_until")).isNull();
+    assertThat(failedRow.get("last_error")).isEqualTo("RedisConnectionFailureException");
+
+    reset(redisClient);
+    clock.set(cursor.plusSeconds(1000));
+    assertThat(claimService.claimBatch()).isEmpty();
+    assertThat(fetchOutboxDetailRow(sessionIdA, pausedVersionA).get("status")).isEqualTo("FAILED");
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdB))).isEqualTo(beforeRedisHashB);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-30: Redis 복구 후 FAILED 수동 재처리 시 Redis가 원본과 수렴하고 완료 Outbox는 작업자가 임의 삭제하지 않는다")
+  void convergesRedisAfterRecoveryViaManualRequeueOrNextPollAndPreservesCompletedRetention()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String sessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> beforeSessionB = fetchSessionRow(sessionIdB);
+    Instant pauseAt = BASE_NOW.plusSeconds(60);
+    clock.set(pauseAt);
+    updateSessionStatus(accountA, sessionIdA, "PAUSE");
+    Map<String, Object> pausedSessionA = fetchSessionRow(sessionIdA);
+    long pausedVersionA = ((Number) pausedSessionA.get("event_version")).longValue();
+    long pausedLastSeenMillisA = toEpochMillis(pausedSessionA.get("last_seen_at"));
+
+    jdbcTemplate.update(
+        "UPDATE focus_session_outbox SET status = 'FAILED', retry_count = 6, "
+            + "last_error = 'RedisConnectionFailureException' "
+            + "WHERE session_id = ? AND event_version = ?",
+        sessionIdA,
+        pausedVersionA);
+
+    // when
+    Instant recoveryAt = pauseAt.plusSeconds(200);
+    clock.set(recoveryAt);
+    jdbcTemplate.update(
+        "UPDATE focus_session_outbox SET status = 'PENDING', next_retry_at = ?, "
+            + "claim_token = NULL, lease_until = NULL "
+            + "WHERE session_id = ? AND event_version = ?",
+        Timestamp.valueOf(LocalDateTime.ofInstant(recoveryAt, ZoneOffset.UTC)),
+        sessionIdA,
+        pausedVersionA);
+    runOutboxWorkerOnce();
+
+    // then
+    Map<String, Object> completedRow = fetchOutboxDetailRow(sessionIdA, pausedVersionA);
+    assertThat(completedRow.get("status")).isEqualTo("COMPLETED");
+    assertThat(completedRow.get("processed_at")).isNotNull();
+    Map<Object, Object> redisHashA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(redisHashA.get("last_seen_at")).isEqualTo(Long.toString(pausedLastSeenMillisA));
+    assertThat(redisHashA.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(pausedLastSeenMillisA + 300_000L));
+    assertThat(redisHashA.get("event_version")).isEqualTo(Long.toString(pausedVersionA));
+
+    // when
+    clock.set(recoveryAt.plus(Duration.ofDays(8)));
+    runOutboxWorkerOnce();
+
+    // then
+    assertThat(fetchOutboxDetailRow(sessionIdA, pausedVersionA).get("status"))
+        .isEqualTo("COMPLETED");
+    assertThat(fetchSessionRow(sessionIdB)).isEqualTo(beforeSessionB);
+  }
+
   private static int computeRedisClusterSlot(String key) {
     int start = key.indexOf('{');
     String target = key;
