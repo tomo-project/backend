@@ -4443,6 +4443,151 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-10: 종료(v2) 완료 후 오래된 활성 이벤트(v1)가 중복·역순 전달되어도 완료 처리만 하고 종료 Hash·두 ZSET을 재생성하지 않는다")
+  void preventsStaleOutboxAndReverseOrderEventsFromRecreatingEndedSessionInRedis()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    clock.set(BASE_NOW.plusSeconds(60));
+    updateSessionStatus(accountA, sessionIdA, "STOP");
+    drainOutbox();
+
+    Map<String, Object> stoppedSessionBeforeA = fetchSessionRow(sessionIdA);
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+    assertThat(redisTemplate.opsForValue().get(versionKey(sessionIdA))).isEqualTo("2");
+
+    jdbcTemplate.update(
+        "UPDATE focus_session_outbox SET status = 'PENDING', claim_token = NULL, "
+            + "lease_until = NULL, processed_at = NULL WHERE session_id = ? AND event_version = 1",
+        sessionIdA);
+
+    // when
+    runOutboxWorkerOnce();
+    boolean staleReverseSyncApplied =
+        redisClient.syncSession(sessionIdA, accountA.userId(), BASE_NOW.toEpochMilli(), "1");
+
+    // then
+    assertThat(staleReverseSyncApplied).isFalse();
+    assertThat(fetchOutboxDetailRow(sessionIdA, 1L).get("status")).isEqualTo("COMPLETED");
+    assertThat(fetchOutboxDetailRow(sessionIdA, 2L).get("status")).isEqualTo("COMPLETED");
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForValue().get(versionKey(sessionIdA))).isEqualTo("2");
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(stoppedSessionBeforeA);
+
+    mockMvc
+        .perform(
+            get(STATISTICS_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .param("period", "DAY")
+                .param("date", "2026-10-13"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.summary.focusSeconds").value(60L));
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-10: Redis 반영 성공 후 Outbox 완료 기록 실패 시 lease 만료 후 재실행하면 멱등하게 완료 처리되고 종료 상태와 캐시 삭제를 유지한다")
+  void
+      completesIdempotentlyWhenRedisSucceedsBeforeCompletionRecordFailureAndWorkerRetriesAfterLeaseExpiry()
+          throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Instant stopAt = BASE_NOW.plusSeconds(60);
+    clock.set(stopAt);
+    updateSessionStatus(accountA, sessionIdA, "STOP");
+
+    Map<String, Object> stoppedSessionBeforeA = fetchSessionRow(sessionIdA);
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    List<FocusSessionOutboxClaim> claims = claimService.claimBatch();
+    assertThat(claims).hasSize(1);
+    boolean firstDeleteApplied = redisClient.deleteSession(sessionIdA, "2");
+    assertThat(firstDeleteApplied).isTrue();
+    assertThat(fetchOutboxDetailRow(sessionIdA, 2L).get("status")).isEqualTo("PROCESSING");
+
+    // when
+    clock.set(stopAt.plusSeconds(31));
+    runOutboxWorkerOnce();
+
+    // then
+    assertThat(fetchOutboxDetailRow(sessionIdA, 2L).get("status")).isEqualTo("COMPLETED");
+    assertThat(fetchOutboxDetailRow(sessionIdA, 2L).get("processed_at")).isNotNull();
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForValue().get(versionKey(sessionIdA))).isEqualTo("2");
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(stoppedSessionBeforeA);
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-10: 53비트 부동소수점 정밀도를 초과하는 큰 BIGINT 버전도 10진 문자열 Lua 원자 비교로 오래된 이벤트를 차단한다")
+  void comparesLargeBigIntVersionsBeyondDoublePrecisionAsDecimalStringsInRedisLua() {
+    // given
+    String sessionId = "session_" + java.util.UUID.randomUUID().toString().replace("-", "");
+    String userId = "user_" + java.util.UUID.randomUUID();
+    long lastSeenMillis = BASE_NOW.toEpochMilli();
+    String twoPow53 = "9007199254740992";
+    String twoPow53PlusOne = "9007199254740993";
+    String longMaxMinusOne = "9223372036854775806";
+    String longMax = Long.toString(Long.MAX_VALUE);
+
+    // when
+    boolean initialSync = redisClient.syncSession(sessionId, userId, lastSeenMillis, twoPow53);
+    boolean newerDelete = redisClient.deleteSession(sessionId, twoPow53PlusOne);
+    boolean staleSyncAfterDelete =
+        redisClient.syncSession(sessionId, userId, lastSeenMillis, twoPow53);
+    boolean maxVersionSync =
+        redisClient.syncSession(sessionId, userId, lastSeenMillis + 1000L, longMax);
+    boolean staleDeleteBelowMax = redisClient.deleteSession(sessionId, longMaxMinusOne);
+
+    // then
+    try {
+      assertThat(initialSync).isTrue();
+      assertThat(newerDelete).isTrue();
+      assertThat(staleSyncAfterDelete).isFalse();
+      assertThat(maxVersionSync).isTrue();
+      assertThat(staleDeleteBelowMax).isFalse();
+      assertThat(redisTemplate.opsForValue().get(versionKey(sessionId))).isEqualTo(longMax);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(sessionId)).get("event_version"))
+          .isEqualTo(longMax);
+      assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionId))
+          .isEqualTo((double) (lastSeenMillis + 1000L + 300_000L));
+    } finally {
+      redisTemplate.delete(List.of(hashKey(sessionId), versionKey(sessionId)));
+      redisTemplate.opsForZSet().remove(RECOVERY_DEADLINES, sessionId);
+      redisTemplate.opsForZSet().remove(DISCONNECT_DEADLINES, sessionId);
+    }
+  }
+
   private void runOutboxWorkerOnce() {
     List<FocusSessionOutboxClaim> claims = claimService.claimBatch();
     for (FocusSessionOutboxClaim claim : claims) {
