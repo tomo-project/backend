@@ -4997,6 +4997,189 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-24: break=0·repeat=2 세션은 지연 조회 시 BREAK 없이 예정 경계 시각으로 다음 회차 및 AWAITING_EXTENSION으로 전환하며 시간을 부풀리지 않는다")
+  void advancesZeroBreakSessionAcrossScheduledBoundariesWithoutBreakOrTimeInflation()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountMid = createActiveAccount();
+    TestAccount accountEnd = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String midSessionId = startSession(accountMid, 1, 0, 2, null);
+    String endSessionId = startSession(accountEnd, 1, 0, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    // when
+    Instant midPollAt = BASE_NOW.plusSeconds(90);
+    clock.set(midPollAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountMid)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.session.currentCycle").value(2))
+        .andExpect(jsonPath("$.data.session.totalCycles").value(2))
+        .andExpect(jsonPath("$.data.session.remainingCycles").value(1))
+        .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(30))
+        .andExpect(
+            jsonPath("$.data.session.phaseEndsAt").value(BASE_NOW.plusSeconds(120).toString()));
+
+    Instant endPollAt = BASE_NOW.plusSeconds(150);
+    clock.set(endPollAt);
+    MvcResult endResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountEnd)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"))
+            .andExpect(jsonPath("$.data.session.currentCycle").value(2))
+            .andExpect(jsonPath("$.data.session.totalCycles").value(2))
+            .andExpect(jsonPath("$.data.session.remainingCycles").value(0))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(0))
+            .andReturn();
+    drainOutbox();
+
+    // then
+    assertThat(
+            objectMapper
+                .readTree(endResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .path("phaseEndsAt")
+                .isNull())
+        .isTrue();
+
+    List<Map<String, Object>> midIntervals = fetchIntervalRows(midSessionId);
+    assertThat(fetchRoundRows(midSessionId)).hasSize(2);
+    assertThat(midIntervals).hasSize(2);
+    assertThat(midIntervals.stream().filter(row -> "BREAK".equals(row.get("kind"))).count())
+        .isEqualTo(0L);
+    assertThat(toEpochMillis(midIntervals.get(0).get("ended_at")))
+        .isEqualTo(BASE_NOW.plusSeconds(60).toEpochMilli());
+    assertThat(toEpochMillis(midIntervals.get(1).get("started_at")))
+        .isEqualTo(BASE_NOW.plusSeconds(60).toEpochMilli());
+    assertThat(midIntervals.get(1).get("ended_at")).isNull();
+    assertIntervalsNonOverlapping(midIntervals);
+
+    List<Map<String, Object>> endIntervals = fetchIntervalRows(endSessionId);
+    assertThat(fetchRoundRows(endSessionId)).hasSize(2);
+    assertThat(endIntervals).hasSize(2);
+    assertThat(endIntervals.stream().filter(row -> "BREAK".equals(row.get("kind"))).count())
+        .isEqualTo(0L);
+    assertThat(endIntervals.stream().filter(row -> row.get("ended_at") == null).count())
+        .isEqualTo(0L);
+    assertThat(toEpochMillis(endIntervals.get(0).get("ended_at")))
+        .isEqualTo(BASE_NOW.plusSeconds(60).toEpochMilli());
+    assertThat(toEpochMillis(endIntervals.get(1).get("started_at")))
+        .isEqualTo(BASE_NOW.plusSeconds(60).toEpochMilli());
+    assertThat(toEpochMillis(endIntervals.get(1).get("ended_at")))
+        .isEqualTo(BASE_NOW.plusSeconds(120).toEpochMilli());
+    assertIntervalsNonOverlapping(endIntervals);
+
+    assertThat(redisTemplate.opsForHash().entries(hashKey(endSessionId)).get("last_seen_at"))
+        .isEqualTo(Long.toString(endPollAt.toEpochMilli()));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-24: focus=1·break=1·repeat=3 세션은 다중 단계 지연 조회 시 예정 경계로 순차 전환하고 실제 시작한 회차만 생성하며 마지막 집중 후 휴식 없이 대기한다")
+  void advancesMultiPhaseSessionAcrossScheduledBoundariesCreatingOnlyStartedRounds()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 1, 1, 3, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    // when
+    Instant firstDelayedPollAt = BASE_NOW.plusSeconds(150);
+    clock.set(firstDelayedPollAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.session.currentCycle").value(2))
+        .andExpect(jsonPath("$.data.session.totalCycles").value(3))
+        .andExpect(jsonPath("$.data.session.remainingCycles").value(2))
+        .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(30))
+        .andExpect(
+            jsonPath("$.data.session.phaseEndsAt").value(BASE_NOW.plusSeconds(180).toString()));
+
+    List<Map<String, Object>> roundsAfterFirstPoll = fetchRoundRows(sessionIdA);
+    List<Map<String, Object>> intervalsAfterFirstPoll = fetchIntervalRows(sessionIdA);
+
+    Instant secondDelayedPollAt = BASE_NOW.plusSeconds(330);
+    clock.set(secondDelayedPollAt);
+    MvcResult finalResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"))
+            .andExpect(jsonPath("$.data.session.currentCycle").value(3))
+            .andExpect(jsonPath("$.data.session.totalCycles").value(3))
+            .andExpect(jsonPath("$.data.session.remainingCycles").value(0))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(0))
+            .andReturn();
+    drainOutbox();
+
+    // then
+    assertThat(roundsAfterFirstPoll).hasSize(2);
+    assertThat(intervalsAfterFirstPoll).hasSize(3);
+    assertThat(intervalsAfterFirstPoll.stream().filter(row -> row.get("ended_at") == null).count())
+        .isEqualTo(1L);
+    assertIntervalsNonOverlapping(intervalsAfterFirstPoll);
+
+    assertThat(
+            objectMapper
+                .readTree(finalResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .path("phaseEndsAt")
+                .isNull())
+        .isTrue();
+
+    List<Map<String, Object>> finalRounds = fetchRoundRows(sessionIdA);
+    List<Map<String, Object>> finalIntervals = fetchIntervalRows(sessionIdA);
+    assertThat(finalRounds).hasSize(3);
+    assertThat(finalIntervals).hasSize(5);
+    assertThat(finalIntervals.stream().filter(row -> row.get("ended_at") == null).count())
+        .isEqualTo(0L);
+    assertThat(toEpochMillis(finalIntervals.get(4).get("started_at")))
+        .isEqualTo(BASE_NOW.plusSeconds(240).toEpochMilli());
+    assertThat(toEpochMillis(finalIntervals.get(4).get("ended_at")))
+        .isEqualTo(BASE_NOW.plusSeconds(300).toEpochMilli());
+    long round3Id = ((Number) finalRounds.get(2).get("round_id")).longValue();
+    assertThat(
+            finalIntervals.stream()
+                .filter(
+                    row ->
+                        ((Number) row.get("round_id")).longValue() == round3Id
+                            && "BREAK".equals(row.get("kind")))
+                .count())
+        .isEqualTo(0L);
+    assertIntervalsNonOverlapping(finalIntervals);
+
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA)).get("last_seen_at"))
+        .isEqualTo(Long.toString(secondDelayedPollAt.toEpochMilli()));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
   private List<StartOutcome> runConcurrentStatusActions(
       TestAccount account, String sessionId, String action1, String action2) throws Exception {
     CountDownLatch startLatch = new CountDownLatch(1);
