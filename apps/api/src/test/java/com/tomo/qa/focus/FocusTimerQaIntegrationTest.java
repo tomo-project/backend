@@ -3214,6 +3214,145 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-02: AWAITING_EXTENSION에서 COMPLETE 요청 시 대기 시간 미집계로 COMPLETED 종료·삭제 Outbox·Redis 정리되며 후속 상태 변경은 409로 거부한다")
+  void completesAwaitingExtensionWithoutWaitingTimeAggregationAndCleansUpCache() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String sessionIdA = startSession(accountA, 1, 1, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    for (long elapsed : List.of(30L, 60L, 90L, 120L, 150L, 180L)) {
+      clock.set(BASE_NOW.plusSeconds(elapsed));
+      mockMvc
+          .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+          .andExpect(status().isOk());
+    }
+    drainOutbox();
+
+    List<Map<String, Object>> intervalsBeforeComplete = fetchIntervalRows(sessionIdA);
+    assertThat(intervalsBeforeComplete.stream().filter(row -> row.get("ended_at") == null).count())
+        .isEqualTo(0L);
+    Map<String, Object> sessionBeforeComplete = fetchSessionRow(sessionIdA);
+    long versionBeforeComplete = ((Number) sessionBeforeComplete.get("event_version")).longValue();
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant completeAt = BASE_NOW.plusSeconds(300);
+    clock.set(completeAt);
+
+    // when
+    MvcResult completeResult =
+        mockMvc
+            .perform(
+                patch(STATUS_PATH, sessionIdA)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper.writeValueAsString(Map.of("action", "COMPLETE"))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.previousStatus").value("AWAITING_EXTENSION"))
+            .andExpect(jsonPath("$.data.status").value("COMPLETED"))
+            .andExpect(jsonPath("$.data.action").value("COMPLETE"))
+            .andExpect(jsonPath("$.data.currentCycle").value(2))
+            .andExpect(jsonPath("$.data.totalCycles").value(2))
+            .andExpect(jsonPath("$.data.remainingCycles").value(0))
+            .andReturn();
+
+    Map<String, Object> pendingDeleteOutbox =
+        fetchOutboxRow(sessionIdA, versionBeforeComplete + 1L);
+    drainOutbox();
+
+    MvcResult activeAfterResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andReturn();
+
+    mockMvc
+        .perform(
+            get(SESSION_DETAIL_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.status").value("COMPLETED"))
+        .andExpect(jsonPath("$.data.currentCount").value(2))
+        .andExpect(jsonPath("$.data.repeatCount").value(2))
+        .andExpect(jsonPath("$.data.totalFocusMinutes").value(2))
+        .andExpect(jsonPath("$.data.totalBreakMinutes").value(1))
+        .andExpect(jsonPath("$.data.totalPausedMinutes").value(0))
+        .andExpect(jsonPath("$.data.endedAt").value(completeAt.toString()));
+
+    Map<String, Object> sessionAfterComplete = fetchSessionRow(sessionIdA);
+    int outboxCountAfterComplete = countOutboxRows(sessionIdA);
+
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "COMPLETE"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "STOP"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    // then
+    JsonNode completeData =
+        objectMapper.readTree(completeResult.getResponse().getContentAsString()).path("data");
+    assertThat(
+            completeData.path("phaseRemainingSeconds").isMissingNode()
+                || completeData.path("phaseRemainingSeconds").isNull())
+        .isTrue();
+    assertThat(
+            completeData.path("phaseEndsAt").isMissingNode()
+                || completeData.path("phaseEndsAt").isNull())
+        .isTrue();
+    assertThat(
+            objectMapper
+                .readTree(activeAfterResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .isNull())
+        .isTrue();
+
+    assertThat(sessionAfterComplete.get("status")).isEqualTo("COMPLETED");
+    assertThat(toEpochMillis(sessionAfterComplete.get("updated_at")))
+        .isEqualTo(completeAt.toEpochMilli());
+    List<Map<String, Object>> roundsAfter = fetchRoundRows(sessionIdA);
+    assertThat(roundsAfter).hasSize(2);
+    assertThat(toEpochMillis(roundsAfter.get(1).get("ended_at")))
+        .isEqualTo(BASE_NOW.plusSeconds(180).toEpochMilli());
+    assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsBeforeComplete);
+
+    assertThat(pendingDeleteOutbox.get("event_type")).isEqualTo("DELETE_SESSION");
+    assertThat(pendingDeleteOutbox.get("status")).isEqualTo("PENDING");
+    assertThat(fetchOutboxRow(sessionIdA, versionBeforeComplete + 1L).get("status"))
+        .isEqualTo("COMPLETED");
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionAfterComplete);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountAfterComplete);
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
   private String saveEndedSessionFixture(
       String userId,
       Long todoId,
