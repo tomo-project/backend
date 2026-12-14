@@ -10,6 +10,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomo.common.auth.token.AccessTokenProvider;
+import com.tomo.focus.entity.FocusInterval;
+import com.tomo.focus.entity.FocusIntervalKind;
+import com.tomo.focus.entity.FocusRound;
+import com.tomo.focus.entity.FocusSession;
+import com.tomo.focus.entity.FocusSessionStatus;
+import com.tomo.focus.repository.FocusIntervalRepository;
+import com.tomo.focus.repository.FocusRoundRepository;
+import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.FocusSessionOutboxClaimService;
 import com.tomo.focus.service.FocusSessionOutboxClaimService.FocusSessionOutboxClaim;
 import com.tomo.focus.service.FocusSessionOutboxDeliveryService;
@@ -64,6 +72,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.containers.GenericContainer;
@@ -91,6 +100,8 @@ class FocusTimerQaIntegrationTest {
   private static final String LINK_TODO_PATH = "/api/v1/focus-sessions/{sessionId}/todo";
   private static final String STATUS_PATH = "/api/v1/focus-sessions/{sessionId}/status";
   private static final String EXTENSION_PATH = "/api/v1/focus-sessions/{sessionId}/extension";
+  private static final String SESSION_DETAIL_PATH =
+      "/api/v1/focus-sessions/sessionList/{sessionId}";
   private static final String NON_STANDARD_LINK_TODO_PATH =
       "/api/v1/focus-sessions/sessionList/{sessionId}/todo";
   private static final String RECOVERY_DEADLINES = "focus:recovery:deadlines";
@@ -108,6 +119,9 @@ class FocusTimerQaIntegrationTest {
   @Autowired private UserRepository userRepository;
   @Autowired private LoginSessionRepository loginSessionRepository;
   @Autowired private TodoRepository todoRepository;
+  @Autowired private FocusSessionRepository focusSessionRepository;
+  @Autowired private FocusRoundRepository focusRoundRepository;
+  @Autowired private FocusIntervalRepository focusIntervalRepository;
   @Autowired private FocusSessionOutboxClaimService claimService;
   @Autowired private FocusSessionOutboxDeliveryService deliveryService;
   @Autowired private JdbcTemplate jdbcTemplate;
@@ -1830,6 +1844,225 @@ class FocusTimerQaIntegrationTest {
     assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
     assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEqualTo(redisBeforeA);
     assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlRowBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-23-1: 연장 완료된 COMPLETED 세션 상세 조회 시 완료 회차·연장 포함 순공·endedAt과 Soft Delete된 To-do 제목을 유지 반환한다")
+  void getsCompletedSessionDetailWithExtensionAndSoftDeletedTodoTitle() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount controlB = createActiveAccount();
+    Instant t0 = BASE_NOW;
+    clock.set(t0);
+
+    long todoIdA = createTodo(accountA.userId(), "삭제 예정 학습");
+    String sessionIdA = startSession(accountA, 2, 1, 2, todoIdA);
+    String controlSessionIdB = startSession(controlB, 25, 5, 2, null);
+
+    clock.set(t0.plus(Duration.ofSeconds(120)));
+    fetchActiveSession(accountA);
+    clock.set(t0.plus(Duration.ofSeconds(180)));
+    fetchActiveSession(accountA);
+    clock.set(t0.plus(Duration.ofSeconds(300)));
+    fetchActiveSession(accountA);
+
+    clock.set(t0.plus(Duration.ofSeconds(310)));
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 1))))
+        .andExpect(status().isOk());
+
+    clock.set(t0.plus(Duration.ofSeconds(370)));
+    fetchActiveSession(accountA);
+    Instant tComplete = t0.plus(Duration.ofSeconds(380));
+    clock.set(tComplete);
+    updateSessionStatus(accountA, sessionIdA, "COMPLETE");
+    drainOutbox();
+
+    jdbcTemplate.update(
+        "UPDATE todos SET deleted_at = ? WHERE todo_id = ?",
+        LocalDateTime.ofInstant(tComplete.plusSeconds(10), ZoneOffset.UTC),
+        todoIdA);
+
+    Map<String, Object> sessionBeforeRead = fetchSessionRow(sessionIdA);
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    int outboxCountBefore = countOutboxRows(sessionIdA);
+
+    // when
+    MvcResult detailResult =
+        mockMvc
+            .perform(
+                get(SESSION_DETAIL_PATH, sessionIdA)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.status").value("COMPLETED"))
+            .andExpect(jsonPath("$.data.focusMinutes").value(2))
+            .andExpect(jsonPath("$.data.breakMinutes").value(1))
+            .andExpect(jsonPath("$.data.repeatCount").value(2))
+            .andExpect(jsonPath("$.data.currentCount").value(2))
+            .andExpect(jsonPath("$.data.totalFocusMinutes").value(5))
+            .andExpect(jsonPath("$.data.totalPausedMinutes").value(0))
+            .andExpect(jsonPath("$.data.totalBreakMinutes").value(1))
+            .andExpect(jsonPath("$.data.todoTitle").value("삭제 예정 학습"))
+            .andExpect(jsonPath("$.data.startedAt").value(t0.toString()))
+            .andExpect(jsonPath("$.data.endedAt").value(tComplete.toString()))
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    // then
+    JsonNode data =
+        objectMapper.readTree(detailResult.getResponse().getContentAsString()).path("data");
+    assertThat(Instant.parse(data.path("endedAt").asText()).toEpochMilli())
+        .isEqualTo(toEpochMillis(sessionBeforeRead.get("updated_at")));
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeRead);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEmpty();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-23-1: 완료 회차 2개와 미완료 중단 3회차가 있는 To-do 미연결 STOPPED 세션 상세는 currentCount=2·todoTitle=null을 반환한다")
+  void getsStoppedSessionDetailCountingOnlyCompletedRoundsAndNullTodoTitle() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    Instant t0 = BASE_NOW;
+    clock.set(t0);
+
+    String sessionIdA = startSession(accountA, 2, 1, 3, null);
+    clock.set(t0.plus(Duration.ofSeconds(120)));
+    fetchActiveSession(accountA);
+    clock.set(t0.plus(Duration.ofSeconds(180)));
+    fetchActiveSession(accountA);
+    clock.set(t0.plus(Duration.ofSeconds(300)));
+    fetchActiveSession(accountA);
+    clock.set(t0.plus(Duration.ofSeconds(360)));
+    fetchActiveSession(accountA);
+    Instant tStop = t0.plus(Duration.ofSeconds(425));
+    clock.set(tStop);
+    updateSessionStatus(accountA, sessionIdA, "STOP");
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeRead = fetchSessionRow(sessionIdA);
+
+    // when
+    MvcResult detailResult =
+        mockMvc
+            .perform(
+                get(SESSION_DETAIL_PATH, sessionIdA)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.status").value("STOPPED"))
+            .andExpect(jsonPath("$.data.focusMinutes").value(2))
+            .andExpect(jsonPath("$.data.breakMinutes").value(1))
+            .andExpect(jsonPath("$.data.repeatCount").value(3))
+            .andExpect(jsonPath("$.data.currentCount").value(2))
+            .andExpect(jsonPath("$.data.totalFocusMinutes").value(5))
+            .andExpect(jsonPath("$.data.totalPausedMinutes").value(0))
+            .andExpect(jsonPath("$.data.totalBreakMinutes").value(2))
+            .andExpect(jsonPath("$.data.todoTitle").isEmpty())
+            .andExpect(jsonPath("$.data.startedAt").value(t0.toString()))
+            .andExpect(jsonPath("$.data.endedAt").value(tStop.toString()))
+            .andReturn();
+
+    // then
+    JsonNode data =
+        objectMapper.readTree(detailResult.getResponse().getContentAsString()).path("data");
+    assertThat(data.path("todoTitle").isNull()).isTrue();
+    assertThat(Instant.parse(data.path("endedAt").asText()).toEpochMilli())
+        .isEqualTo(toEpochMillis(sessionBeforeRead.get("updated_at")));
+    assertThat(fetchRoundRows(sessionIdA)).hasSize(3);
+    assertThat(fetchRoundRows(sessionIdA).get(2).get("focus_completed_at")).isNull();
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeRead);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-23-1: 닫힌 구간이 FOCUS 179초·PAUSE 61초·BREAK 119초인 종료 세션 상세는 초 합산 후 60으로 버림해 2·1·1분을 반환한다")
+  void floorsSummedClosedIntervalSecondsPerKindToMinutesInSessionDetail() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    LocalDateTime startedAt = LocalDateTime.ofInstant(BASE_NOW, ZoneOffset.UTC);
+    LocalDateTime endedAt = startedAt.plusSeconds(359);
+    String sessionId = "session_" + java.util.UUID.randomUUID().toString().replace("-", "");
+
+    FocusSession session =
+        new FocusSession(sessionId, accountA.userId(), null, 2, 120, 120, startedAt);
+    ReflectionTestUtils.setField(session, "status", FocusSessionStatus.STOPPED);
+    ReflectionTestUtils.setField(session, "updatedAt", endedAt);
+    ReflectionTestUtils.setField(session, "lastSeenAt", endedAt);
+    focusSessionRepository.saveAndFlush(session);
+
+    FocusRound round1 = new FocusRound(sessionId, 1, 120, 120, startedAt);
+    ReflectionTestUtils.setField(round1, "focusCompletedAt", startedAt.plusSeconds(181));
+    ReflectionTestUtils.setField(round1, "endedAt", startedAt.plusSeconds(300));
+    FocusRound savedRound1 = focusRoundRepository.saveAndFlush(round1);
+
+    FocusRound round2 = new FocusRound(sessionId, 2, 120, 120, startedAt.plusSeconds(300));
+    ReflectionTestUtils.setField(round2, "endedAt", endedAt);
+    FocusRound savedRound2 = focusRoundRepository.saveAndFlush(round2);
+
+    saveClosedInterval(
+        savedRound1.getId(), FocusIntervalKind.FOCUS, startedAt, startedAt.plusSeconds(60));
+    saveClosedInterval(
+        savedRound1.getId(),
+        FocusIntervalKind.PAUSE,
+        startedAt.plusSeconds(60),
+        startedAt.plusSeconds(121));
+    saveClosedInterval(
+        savedRound1.getId(),
+        FocusIntervalKind.FOCUS,
+        startedAt.plusSeconds(121),
+        startedAt.plusSeconds(181));
+    saveClosedInterval(
+        savedRound1.getId(),
+        FocusIntervalKind.BREAK,
+        startedAt.plusSeconds(181),
+        startedAt.plusSeconds(300));
+    saveClosedInterval(
+        savedRound2.getId(), FocusIntervalKind.FOCUS, startedAt.plusSeconds(300), endedAt);
+
+    // when
+    MvcResult detailResult =
+        mockMvc
+            .perform(
+                get(SESSION_DETAIL_PATH, sessionId)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(sessionId))
+            .andExpect(jsonPath("$.data.status").value("STOPPED"))
+            .andExpect(jsonPath("$.data.currentCount").value(1))
+            .andExpect(jsonPath("$.data.totalFocusMinutes").value(2))
+            .andExpect(jsonPath("$.data.totalPausedMinutes").value(1))
+            .andExpect(jsonPath("$.data.totalBreakMinutes").value(1))
+            .andExpect(
+                jsonPath("$.data.endedAt").value(endedAt.atOffset(ZoneOffset.UTC).toString()))
+            .andReturn();
+
+    // then
+    JsonNode data =
+        objectMapper.readTree(detailResult.getResponse().getContentAsString()).path("data");
+    assertThat(data.path("todoTitle").isNull()).isTrue();
+    assertThat(data.path("totalFocusMinutes").asInt()).isEqualTo(179 / 60);
+    assertThat(data.path("totalPausedMinutes").asInt()).isEqualTo(61 / 60);
+    assertThat(data.path("totalBreakMinutes").asInt()).isEqualTo(119 / 60);
+  }
+
+  private void saveClosedInterval(
+      Long roundId, FocusIntervalKind kind, LocalDateTime startedAt, LocalDateTime endedAt) {
+    FocusInterval interval = new FocusInterval(roundId, kind, startedAt);
+    ReflectionTestUtils.setField(interval, "endedAt", endedAt);
+    focusIntervalRepository.saveAndFlush(interval);
   }
 
   private PreparedSessionFixture prepareActiveStateFixture(String targetState) throws Exception {
