@@ -2673,6 +2673,163 @@ class FocusTimerQaIntegrationTest {
     assertThat(fetchSessionRow(endedIdB1)).isEqualTo(controlBeforeB1);
   }
 
+  @Test
+  @DisplayName(
+      "BE-33-1: FOCUSING·PAUSED·RESTING 활성 세션 재접속 조회는 동일 세션을 복원하고 updated_at을 유지한 채 last_seen·version·Outbox·Redis를 동기화한다")
+  void restoresFocusingPausedAndRestingActiveSessionsAndSyncsHeartbeatToMysqlOutboxAndRedis()
+      throws Exception {
+    // given
+    List<String> targetStates = List.of("FOCUSING", "PAUSED", "RESTING");
+
+    // when
+    for (String targetState : targetStates) {
+      PreparedSessionFixture fixture = prepareActiveStateFixture(targetState);
+      TestAccount accountB = createActiveAccount();
+      String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+      drainOutbox();
+
+      Map<String, Object> sessionBeforeA = fetchSessionRow(fixture.sessionId());
+      long versionBeforeA = ((Number) sessionBeforeA.get("event_version")).longValue();
+      long updatedAtBeforeA = toEpochMillis(sessionBeforeA.get("updated_at"));
+      int outboxCountBeforeA = countOutboxRows(fixture.sessionId());
+      Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+      Map<Object, Object> redisBeforeB =
+          redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+      Instant pollTime =
+          Instant.ofEpochMilli(toEpochMillis(sessionBeforeA.get("last_seen_at"))).plusSeconds(45);
+      clock.set(pollTime);
+
+      MvcResult activeResult =
+          mockMvc
+              .perform(
+                  get(ACTIVE_SESSION_PATH)
+                      .header(HttpHeaders.AUTHORIZATION, bearer(fixture.account())))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.success").value(true))
+              .andExpect(jsonPath("$.data.serverTime").value(pollTime.toString()))
+              .andExpect(jsonPath("$.data.session.sessionId").value(fixture.sessionId()))
+              .andExpect(jsonPath("$.data.session.status").value(targetState))
+              .andExpect(jsonPath("$.data.session.currentCycle").value(1))
+              .andReturn();
+
+      JsonNode sessionNode =
+          objectMapper
+              .readTree(activeResult.getResponse().getContentAsString())
+              .path("data")
+              .path("session");
+      if ("PAUSED".equals(targetState)) {
+        assertThat(sessionNode.path("phaseEndsAt").isNull()).isTrue();
+        assertThat(sessionNode.path("phaseRemainingSeconds").asLong()).isGreaterThan(0L);
+      } else {
+        assertThat(sessionNode.path("phaseEndsAt").isTextual()).isTrue();
+        assertThat(sessionNode.path("phaseRemainingSeconds").asLong()).isGreaterThan(0L);
+        assertThat(Instant.parse(sessionNode.path("phaseEndsAt").asText()))
+            .isEqualTo(pollTime.plusSeconds(sessionNode.path("phaseRemainingSeconds").asLong()));
+      }
+
+      Map<String, Object> sessionAfterA = fetchSessionRow(fixture.sessionId());
+      assertThat(toEpochMillis(sessionAfterA.get("last_seen_at")))
+          .isEqualTo(pollTime.toEpochMilli());
+      assertThat(toEpochMillis(sessionAfterA.get("updated_at"))).isEqualTo(updatedAtBeforeA);
+      assertThat(((Number) sessionAfterA.get("event_version")).longValue())
+          .isEqualTo(versionBeforeA + 1L);
+      assertThat(countOutboxRows(fixture.sessionId())).isEqualTo(outboxCountBeforeA + 1);
+
+      drainOutbox();
+
+      Map<String, Object> outboxRow = fetchOutboxRow(fixture.sessionId(), versionBeforeA + 1L);
+      assertThat(outboxRow.get("status")).isEqualTo("COMPLETED");
+      Map<Object, Object> redisAfterA =
+          redisTemplate.opsForHash().entries(hashKey(fixture.sessionId()));
+      assertThat(redisAfterA.get("users_id")).isEqualTo(fixture.account().userId());
+      assertThat(redisAfterA.get("last_seen_at")).isEqualTo(Long.toString(pollTime.toEpochMilli()));
+      assertThat(redisAfterA.get("recovery_deadline_at"))
+          .isEqualTo(Long.toString(pollTime.toEpochMilli() + 300_000L));
+      assertThat(redisAfterA.get("event_version")).isEqualTo(Long.toString(versionBeforeA + 1L));
+      assertThat(redisTemplate.opsForValue().get(versionKey(fixture.sessionId())))
+          .isEqualTo(Long.toString(versionBeforeA + 1L));
+      assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+          .isEqualTo(redisBeforeB);
+    }
+
+    // then
+    assertThat(targetStates).hasSize(3);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-33-1: AWAITING_EXTENSION 활성 세션 재접속 조회는 currentCycle=totalCycles=repeatCount·remainingCycles=0·phaseRemainingSeconds=0·phaseEndsAt=null을 반환하고 폴링을 동기화한다")
+  void restoresAwaitingExtensionActiveSessionWithZeroRemainingAndNullPhaseEndsAt()
+      throws Exception {
+    // given
+    PreparedSessionFixture fixture = prepareActiveStateFixture("AWAITING_EXTENSION");
+    TestAccount accountB = createActiveAccount();
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(fixture.sessionId());
+    int repeatCount = ((Number) sessionBeforeA.get("repeat_count")).intValue();
+    long versionBeforeA = ((Number) sessionBeforeA.get("event_version")).longValue();
+    long updatedAtBeforeA = toEpochMillis(sessionBeforeA.get("updated_at"));
+    int outboxCountBeforeA = countOutboxRows(fixture.sessionId());
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> redisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant pollTime =
+        Instant.ofEpochMilli(toEpochMillis(sessionBeforeA.get("last_seen_at"))).plusSeconds(60);
+    clock.set(pollTime);
+
+    // when
+    MvcResult activeResult =
+        mockMvc
+            .perform(
+                get(ACTIVE_SESSION_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(fixture.account())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.serverTime").value(pollTime.toString()))
+            .andExpect(jsonPath("$.data.session.sessionId").value(fixture.sessionId()))
+            .andExpect(jsonPath("$.data.session.status").value("AWAITING_EXTENSION"))
+            .andExpect(jsonPath("$.data.session.repeatCount").value(repeatCount))
+            .andExpect(jsonPath("$.data.session.currentCycle").value(repeatCount))
+            .andExpect(jsonPath("$.data.session.totalCycles").value(repeatCount))
+            .andExpect(jsonPath("$.data.session.remainingCycles").value(0))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(0))
+            .andReturn();
+    drainOutbox();
+
+    // then
+    JsonNode sessionNode =
+        objectMapper
+            .readTree(activeResult.getResponse().getContentAsString())
+            .path("data")
+            .path("session");
+    assertThat(sessionNode.path("phaseEndsAt").isNull()).isTrue();
+    Map<String, Object> sessionAfterA = fetchSessionRow(fixture.sessionId());
+    assertThat(toEpochMillis(sessionAfterA.get("last_seen_at"))).isEqualTo(pollTime.toEpochMilli());
+    assertThat(toEpochMillis(sessionAfterA.get("updated_at"))).isEqualTo(updatedAtBeforeA);
+    assertThat(((Number) sessionAfterA.get("event_version")).longValue())
+        .isEqualTo(versionBeforeA + 1L);
+    assertThat(countOutboxRows(fixture.sessionId())).isEqualTo(outboxCountBeforeA + 1);
+    assertThat(fetchOutboxRow(fixture.sessionId(), versionBeforeA + 1L).get("status"))
+        .isEqualTo("COMPLETED");
+    Map<Object, Object> redisAfterA =
+        redisTemplate.opsForHash().entries(hashKey(fixture.sessionId()));
+    assertThat(redisAfterA.get("users_id")).isEqualTo(fixture.account().userId());
+    assertThat(redisAfterA.get("last_seen_at")).isEqualTo(Long.toString(pollTime.toEpochMilli()));
+    assertThat(redisAfterA.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(pollTime.toEpochMilli() + 300_000L));
+    assertThat(redisAfterA.get("event_version")).isEqualTo(Long.toString(versionBeforeA + 1L));
+    assertThat(redisTemplate.opsForValue().get(versionKey(fixture.sessionId())))
+        .isEqualTo(Long.toString(versionBeforeA + 1L));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(redisBeforeB);
+  }
+
   private String saveEndedSessionFixture(
       String userId,
       Long todoId,
