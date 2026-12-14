@@ -2830,6 +2830,128 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(redisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-33-2: COMPLETED·STOPPED 종료 세션만 있거나 세션이 없는 사용자의 활성 조회는 200 data.session=null을 반환하고 종료 세션을 부활시키지 않는다")
+  void returnsNullActiveSessionForCompletedAndStoppedOnlyAccountsWithoutResurrection()
+      throws Exception {
+    // given
+    TestAccount completedOnlyA = createActiveAccount();
+    TestAccount stoppedOnlyA = createActiveAccount();
+    TestAccount emptyA = createActiveAccount();
+    TestAccount controlB = createActiveAccount();
+
+    clock.set(BASE_NOW);
+    String completedSessionId = startSession(completedOnlyA, 1, 1, 1, null);
+    clock.set(BASE_NOW.plusSeconds(60));
+    updateSessionStatus(completedOnlyA, completedSessionId, "COMPLETE");
+
+    clock.set(BASE_NOW);
+    String stoppedSessionId = startSession(stoppedOnlyA, 25, 5, 2, null);
+    clock.set(BASE_NOW.plusSeconds(30));
+    updateSessionStatus(stoppedOnlyA, stoppedSessionId, "STOP");
+
+    String controlSessionIdB = startSession(controlB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> completedBefore = fetchSessionRow(completedSessionId);
+    int completedOutboxBefore = countOutboxRows(completedSessionId);
+    Map<String, Object> stoppedBefore = fetchSessionRow(stoppedSessionId);
+    int stoppedOutboxBefore = countOutboxRows(stoppedSessionId);
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    // when
+    List<TestAccount> targetAccounts = List.of(completedOnlyA, stoppedOnlyA, emptyA);
+    for (TestAccount account : targetAccounts) {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        MvcResult result =
+            mockMvc
+                .perform(
+                    get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(account)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.serverTime").doesNotExist())
+                .andReturn();
+        JsonNode dataNode =
+            objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
+        assertThat(dataNode.has("session")).isTrue();
+        assertThat(dataNode.path("session").isNull()).isTrue();
+      }
+    }
+
+    // then
+    assertThat(fetchSessionRow(completedSessionId)).isEqualTo(completedBefore);
+    assertThat(countOutboxRows(completedSessionId)).isEqualTo(completedOutboxBefore);
+    assertThat(redisTemplate.hasKey(hashKey(completedSessionId))).isFalse();
+    assertThat(fetchSessionRow(stoppedSessionId)).isEqualTo(stoppedBefore);
+    assertThat(countOutboxRows(stoppedSessionId)).isEqualTo(stoppedOutboxBefore);
+    assertThat(redisTemplate.hasKey(hashKey(stoppedSessionId))).isFalse();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-33-2: MySQL이 종료 상태일 때 Redis에 오래된 활성 키가 남아 있어도 활성 세션으로 복원하지 않고 Outbox 처리 후 캐시 정리와 후속 조회를 유지한다")
+  void ignoresStaleRedisActiveKeysWhenMysqlSessionIsTerminalAndConvergesCleanupViaOutbox()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    clock.set(BASE_NOW.plusSeconds(40));
+    updateSessionStatus(accountA, sessionIdA, "STOP");
+
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isTrue();
+    Map<String, Object> stoppedBeforeA = fetchSessionRow(sessionIdA);
+    int outboxCountBeforeA = countOutboxRows(sessionIdA);
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    // when
+    MvcResult beforeDrainResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.serverTime").doesNotExist())
+            .andReturn();
+    drainOutbox();
+    MvcResult afterDrainResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.serverTime").doesNotExist())
+            .andReturn();
+
+    // then
+    JsonNode beforeDrainData =
+        objectMapper.readTree(beforeDrainResult.getResponse().getContentAsString()).path("data");
+    JsonNode afterDrainData =
+        objectMapper.readTree(afterDrainResult.getResponse().getContentAsString()).path("data");
+    assertThat(beforeDrainData.has("session")).isTrue();
+    assertThat(beforeDrainData.path("session").isNull()).isTrue();
+    assertThat(afterDrainData.has("session")).isTrue();
+    assertThat(afterDrainData.path("session").isNull()).isTrue();
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(stoppedBeforeA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA)).isNull();
+    assertThat(redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA)).isNull();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
   private String saveEndedSessionFixture(
       String userId,
       Long todoId,
