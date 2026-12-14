@@ -4082,6 +4082,171 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-08: last_seen까지 완료된 AWAITING_EXTENSION 세션은 스케줄러 미실행 상태에서 +300000·+300001·+301000ms active GET 시 200 null과 COMPLETED 정산·삭제 Outbox·Redis 정리를 수행한다")
+  void expiresAwaitingExtensionAsCompletedAt300000Ms300001MsAnd301000MsWithoutScheduler()
+      throws Exception {
+    // given
+    List<Long> expiredOffsetsMillis = List.of(300_000L, 300_001L, 301_000L);
+
+    // when
+    for (long offsetMillis : expiredOffsetsMillis) {
+      PreparedSessionFixture fixture = prepareActiveStateFixture("AWAITING_EXTENSION");
+      TestAccount accountB = createActiveAccount();
+      String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+      drainOutbox();
+
+      Map<String, Object> sessionBeforeA = fetchSessionRow(fixture.sessionId());
+      long versionBeforeA = ((Number) sessionBeforeA.get("event_version")).longValue();
+      Instant lastSeenAt = Instant.ofEpochMilli(toEpochMillis(sessionBeforeA.get("last_seen_at")));
+      Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+      Map<Object, Object> controlRedisBeforeB =
+          redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+      clock.set(lastSeenAt.plusMillis(offsetMillis));
+      MvcResult activeResult =
+          mockMvc
+              .perform(
+                  get(ACTIVE_SESSION_PATH)
+                      .header(HttpHeaders.AUTHORIZATION, bearer(fixture.account())))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.success").value(true))
+              .andExpect(jsonPath("$.data.serverTime").doesNotExist())
+              .andReturn();
+
+      JsonNode dataNode =
+          objectMapper.readTree(activeResult.getResponse().getContentAsString()).path("data");
+      assertThat(dataNode.has("session")).isTrue();
+      assertThat(dataNode.path("session").isNull()).isTrue();
+
+      Map<String, Object> pendingDeleteOutbox =
+          fetchOutboxRow(fixture.sessionId(), versionBeforeA + 1L);
+      assertThat(pendingDeleteOutbox.get("event_type")).isEqualTo("DELETE_SESSION");
+      assertThat(pendingDeleteOutbox.get("status")).isEqualTo("PENDING");
+
+      drainOutbox();
+
+      Map<String, Object> sessionAfterA = fetchSessionRow(fixture.sessionId());
+      assertThat(sessionAfterA.get("status")).isEqualTo("COMPLETED");
+      assertThat(toEpochMillis(sessionAfterA.get("updated_at")))
+          .isEqualTo(lastSeenAt.toEpochMilli());
+      assertThat(toEpochMillis(sessionAfterA.get("last_seen_at")))
+          .isEqualTo(lastSeenAt.toEpochMilli());
+      assertThat(fetchOutboxRow(fixture.sessionId(), versionBeforeA + 1L).get("status"))
+          .isEqualTo("COMPLETED");
+      assertThat(redisTemplate.hasKey(hashKey(fixture.sessionId()))).isFalse();
+      assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, fixture.sessionId()))
+          .isNull();
+      assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+          .isEqualTo(controlRedisBeforeB);
+    }
+
+    // then
+    assertThat(expiredOffsetsMillis).hasSize(3);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-08: 미완료 세션은 +300000·+300001·+301000ms active GET 시 200 null과 STOPPED 정산으로 미복구 시간·완료 표시·후속 회차를 제외하고 삭제 Outbox·Redis를 정리한다")
+  void
+      expiresIncompleteSessionAsStoppedAt300000Ms300001MsAnd301000MsExcludingUnrecoveredTimeAndFutureRounds()
+          throws Exception {
+    // given
+    List<Long> expiredOffsetsMillis = List.of(300_000L, 300_001L, 301_000L);
+
+    // when
+    for (long offsetMillis : expiredOffsetsMillis) {
+      clock.set(BASE_NOW);
+      TestAccount accountA = createActiveAccount();
+      TestAccount accountB = createActiveAccount();
+      String sessionIdA = startSession(accountA, 1, 1, 2, null);
+      String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+
+      Instant lastSeenAt = BASE_NOW.plusSeconds(30);
+      clock.set(lastSeenAt);
+      mockMvc
+          .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.session.status").value("FOCUSING"));
+      drainOutbox();
+
+      Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+      long versionBeforeA = ((Number) sessionBeforeA.get("event_version")).longValue();
+      Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+      Map<Object, Object> controlRedisBeforeB =
+          redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+      clock.set(lastSeenAt.plusMillis(offsetMillis));
+      MvcResult activeResult =
+          mockMvc
+              .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.success").value(true))
+              .andExpect(jsonPath("$.data.serverTime").doesNotExist())
+              .andReturn();
+
+      JsonNode dataNode =
+          objectMapper.readTree(activeResult.getResponse().getContentAsString()).path("data");
+      assertThat(dataNode.has("session")).isTrue();
+      assertThat(dataNode.path("session").isNull()).isTrue();
+
+      Map<String, Object> pendingDeleteOutbox = fetchOutboxRow(sessionIdA, versionBeforeA + 1L);
+      assertThat(pendingDeleteOutbox.get("event_type")).isEqualTo("DELETE_SESSION");
+      assertThat(pendingDeleteOutbox.get("status")).isEqualTo("PENDING");
+
+      drainOutbox();
+
+      Map<String, Object> sessionAfterA = fetchSessionRow(sessionIdA);
+      List<Map<String, Object>> roundsAfterA = fetchRoundRows(sessionIdA);
+      List<Map<String, Object>> intervalsAfterA = fetchIntervalRows(sessionIdA);
+
+      assertThat(sessionAfterA.get("status")).isEqualTo("STOPPED");
+      assertThat(toEpochMillis(sessionAfterA.get("updated_at")))
+          .isEqualTo(lastSeenAt.toEpochMilli());
+      assertThat(roundsAfterA).hasSize(1);
+      assertThat(roundsAfterA.get(0).get("focus_completed_at")).isNull();
+      assertThat(toEpochMillis(roundsAfterA.get(0).get("ended_at")))
+          .isEqualTo(lastSeenAt.toEpochMilli());
+      assertThat(intervalsAfterA).hasSize(1);
+      assertThat(intervalsAfterA.get(0).get("kind")).isEqualTo("FOCUS");
+      assertThat(toEpochMillis(intervalsAfterA.get(0).get("started_at")))
+          .isEqualTo(BASE_NOW.toEpochMilli());
+      assertThat(toEpochMillis(intervalsAfterA.get(0).get("ended_at")))
+          .isEqualTo(lastSeenAt.toEpochMilli());
+
+      mockMvc
+          .perform(
+              get(SESSION_DETAIL_PATH, sessionIdA)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.status").value("STOPPED"))
+          .andExpect(jsonPath("$.data.currentCount").value(0))
+          .andExpect(jsonPath("$.data.totalFocusMinutes").value(0))
+          .andExpect(jsonPath("$.data.endedAt").value(lastSeenAt.toString()));
+
+      mockMvc
+          .perform(
+              get(STATISTICS_PATH)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                  .param("period", "DAY")
+                  .param("date", "2026-10-13"))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.summary.focusSeconds").value(30L));
+
+      assertThat(fetchOutboxRow(sessionIdA, versionBeforeA + 1L).get("status"))
+          .isEqualTo("COMPLETED");
+      assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+      assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+      assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+          .isEqualTo(controlRedisBeforeB);
+    }
+
+    // then
+    assertThat(expiredOffsetsMillis).hasSize(3);
+  }
+
   private PreparedSessionFixture prepareLongBreakRestingFixture() throws Exception {
     clock.set(BASE_NOW);
     TestAccount account = createActiveAccount();
