@@ -3555,6 +3555,131 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-04: 휴식 진행 중 RESTING 상태에서 PAUSE 요청은 409 INVALID_FOCUS_SESSION_STATE로 차단하고 구간·접속시각·복구기한·Outbox·Redis를 변경하지 않는다")
+  void rejectsPauseDuringActiveRestingWithoutExtendingRecoveryDeadlineOrCreatingPauseInterval()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String sessionIdA = startSession(accountA, 1, 2, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+
+    clock.set(BASE_NOW.plusSeconds(30));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk());
+    clock.set(BASE_NOW.plusSeconds(60));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("RESTING"));
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> intervalsBeforeA = fetchIntervalRows(sessionIdA);
+    int outboxCountBeforeA = countOutboxRows(sessionIdA);
+    Map<Object, Object> redisBeforeA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    Double recoveryScoreBeforeA = redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA);
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    clock.set(BASE_NOW.plusSeconds(90));
+
+    // when
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+    assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsBeforeA);
+    assertThat(
+            fetchIntervalRows(sessionIdA).stream()
+                .filter(row -> "PAUSE".equals(row.get("kind")))
+                .count())
+        .isEqualTo(0L);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEqualTo(redisBeforeA);
+    assertThat(redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA))
+        .isEqualTo(recoveryScoreBeforeA);
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName("BE-EDGE-04: 휴식 종료 경계에서 PAUSE 요청 시 다음 회차 FOCUSING 자동 전환을 먼저 반영한 뒤 PAUSED로 전환한다")
+  void advancesBreakToNextRoundFocusingBeforeApplyingPauseAtBreakEndBoundary() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String sessionIdA = startSession(accountA, 1, 1, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+
+    clock.set(BASE_NOW.plusSeconds(30));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk());
+    clock.set(BASE_NOW.plusSeconds(60));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("RESTING"));
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant breakEndBoundary = BASE_NOW.plusSeconds(120);
+    clock.set(breakEndBoundary);
+
+    // when
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.previousStatus").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.status").value("PAUSED"))
+        .andExpect(jsonPath("$.data.action").value("PAUSE"))
+        .andExpect(jsonPath("$.data.currentCycle").value(2))
+        .andExpect(jsonPath("$.data.phaseRemainingSeconds").value(60));
+    drainOutbox();
+
+    // then
+    Map<String, Object> sessionAfterA = fetchSessionRow(sessionIdA);
+    assertThat(sessionAfterA.get("status")).isEqualTo("PAUSED");
+    assertThat(toEpochMillis(sessionAfterA.get("last_seen_at")))
+        .isEqualTo(breakEndBoundary.toEpochMilli());
+    assertThat(fetchRoundRows(sessionIdA)).hasSize(2);
+    assertThat(
+            fetchIntervalRows(sessionIdA).stream()
+                .filter(row -> "PAUSE".equals(row.get("kind")) && row.get("ended_at") == null)
+                .count())
+        .isEqualTo(1L);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA)).get("last_seen_at"))
+        .isEqualTo(Long.toString(breakEndBoundary.toEpochMilli()));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
   private String saveEndedSessionFixture(
       String userId,
       Long todoId,
