@@ -210,6 +210,9 @@ public class FocusFacade {
     if (command.userId() == null || command.userId().isBlank()) {
       throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
     }
+    if (!userFocusSessionLockService.lockUser(command.userId())) {
+      throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
+    }
     FocusSessionTodoLinkResult sessionResult = focusCommandService.getSessionForTodoLink(command);
     TodoFocusAccess todoFocusAccess =
         todoFocusQueryService.getTodoFocusAccess(command.userId(), command.todoId());

@@ -127,7 +127,7 @@ public class FocusCommandService implements FocusWithdrawalService {
     validateTodoLinkCommand(command);
     FocusSession session =
         focusSessionRepository
-            .findById(command.sessionId())
+            .findByIdForUpdate(command.sessionId())
             .orElseThrow(() -> new BusinessException(FocusErrorCode.FOCUS_SESSION_NOT_FOUND));
     if (!session.getUserId().equals(command.userId())) {
       throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN);
@@ -139,22 +139,29 @@ public class FocusCommandService implements FocusWithdrawalService {
   }
 
   /**
-   * To-do 연결을 종료 상태 전이와 경합하지 않도록 조건부 갱신한다.
+   * To-do 연결과 접속 확인·이벤트 버전·Outbox 이벤트를 같은 트랜잭션에서 원자적으로 기록한다.
    *
    * @param command 세션 소유자, 세션 ID와 연결할 To-do ID
    * @throws BusinessException 세션이 조회 후 종료 상태로 전이된 경우
+   * @throws IllegalStateException 갱신 후 접속 정보 기록 또는 세션 재조회에 실패한 경우
    */
   public void linkTodo(LinkFocusSessionTodoCommand command) {
+    LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MILLIS);
     int updatedCount =
         focusSessionRepository.updateTodoId(
-            command.sessionId(),
-            command.userId(),
-            command.todoId(),
-            LocalDateTime.now(clock),
-            TERMINAL_STATUSES);
+            command.sessionId(), command.userId(), command.todoId(), now, TERMINAL_STATUSES);
     if (updatedCount != 1) {
       throw new BusinessException(FocusErrorCode.FOCUS_SESSION_TODO_LINK_CONFLICT);
     }
+    int contactUpdated = focusSessionRepository.recordSuccessfulContact(command.sessionId(), now);
+    if (contactUpdated != 1) {
+      throw new IllegalStateException("집중 세션 접속 정보를 기록하지 못했습니다.");
+    }
+    FocusSession updated =
+        focusSessionRepository
+            .findById(command.sessionId())
+            .orElseThrow(() -> new IllegalStateException("To-do를 연결한 집중 세션을 찾을 수 없습니다."));
+    outboxPublisher.publish(updated, now);
   }
 
   private static void validateTodoLinkCommand(LinkFocusSessionTodoCommand command) {

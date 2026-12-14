@@ -353,6 +353,7 @@ class FocusFacadeTest {
             5,
             4,
             OffsetDateTime.of(2026, 10, 6, 1, 0, 0, 0, ZoneOffset.UTC));
+    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
     when(focusCommandService.getSessionForTodoLink(command)).thenReturn(expected);
     when(todoFocusQueryService.getTodoFocusAccess(USER_ID, 1L))
         .thenReturn(TodoFocusAccess.AVAILABLE);
@@ -362,6 +363,7 @@ class FocusFacadeTest {
 
     // then
     assertThat(result).isEqualTo(expected);
+    verify(userFocusSessionLockService).lockUser(USER_ID);
     verify(focusCommandService).linkTodo(command);
   }
 
@@ -371,6 +373,7 @@ class FocusFacadeTest {
     // given
     LinkFocusSessionTodoCommand command =
         new LinkFocusSessionTodoCommand(USER_ID, "session_01J9ABCDEF", 1L);
+    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
     when(focusCommandService.getSessionForTodoLink(command))
         .thenReturn(
             new FocusSessionTodoLinkResult(
@@ -401,6 +404,7 @@ class FocusFacadeTest {
     // given
     LinkFocusSessionTodoCommand command =
         new LinkFocusSessionTodoCommand(USER_ID, "session_01J9ABCDEF", 1L);
+    when(userFocusSessionLockService.lockUser(USER_ID)).thenReturn(true);
     when(focusCommandService.getSessionForTodoLink(command))
         .thenReturn(
             new FocusSessionTodoLinkResult(

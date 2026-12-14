@@ -1,0 +1,480 @@
+package com.tomo.qa.focus;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomo.common.auth.token.AccessTokenProvider;
+import com.tomo.focus.service.FocusSessionOutboxClaimService;
+import com.tomo.focus.service.FocusSessionOutboxClaimService.FocusSessionOutboxClaim;
+import com.tomo.focus.service.FocusSessionOutboxDeliveryService;
+import com.tomo.focus.service.FocusSessionOutboxScheduler;
+import com.tomo.focus.service.FocusSessionRecoveryScheduler;
+import com.tomo.notification.service.NotificationScheduler;
+import com.tomo.todo.entity.Todo;
+import com.tomo.todo.entity.TodoPriority;
+import com.tomo.todo.repository.TodoRepository;
+import com.tomo.user.entity.LoginSession;
+import com.tomo.user.entity.User;
+import com.tomo.user.repository.LoginSessionRepository;
+import com.tomo.user.repository.UserRepository;
+import com.tomo.user.service.ProfileImageCleanupScheduler;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.redisson.api.RedissonClient;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+@SpringBootTest(properties = "spring.datasource.url=jdbc:tc:mysql:8.4.6:///tomo_focus_timer_qa")
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Import(FocusTimerQaIntegrationTest.ClockConfig.class)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@Testcontainers
+@MockitoBean(
+    types = {
+      RedissonClient.class,
+      FocusSessionRecoveryScheduler.class,
+      FocusSessionOutboxScheduler.class,
+      NotificationScheduler.class,
+      ProfileImageCleanupScheduler.class
+    })
+class FocusTimerQaIntegrationTest {
+  private static final String FOCUS_SESSIONS_PATH = "/api/v1/focus-sessions";
+  private static final String ACTIVE_SESSION_PATH = "/api/v1/focus-sessions/active";
+  private static final String LINK_TODO_PATH = "/api/v1/focus-sessions/{sessionId}/todo";
+  private static final String NON_STANDARD_LINK_TODO_PATH =
+      "/api/v1/focus-sessions/sessionList/{sessionId}/todo";
+  private static final String RECOVERY_DEADLINES = "focus:recovery:deadlines";
+  private static final String DISCONNECT_DEADLINES = "focus:disconnect:deadlines";
+  private static final Instant BASE_NOW = Instant.parse("2026-10-13T01:00:00Z");
+
+  @Container
+  @SuppressWarnings("resource")
+  private static final GenericContainer<?> REDIS =
+      new GenericContainer<>(DockerImageName.parse("redis:7.4-alpine")).withExposedPorts(6379);
+
+  @Autowired private MockMvc mockMvc;
+  @Autowired private ObjectMapper objectMapper;
+  @Autowired private AccessTokenProvider accessTokenProvider;
+  @Autowired private UserRepository userRepository;
+  @Autowired private LoginSessionRepository loginSessionRepository;
+  @Autowired private TodoRepository todoRepository;
+  @Autowired private FocusSessionOutboxClaimService claimService;
+  @Autowired private FocusSessionOutboxDeliveryService deliveryService;
+  @Autowired private JdbcTemplate jdbcTemplate;
+  @Autowired private StringRedisTemplate redisTemplate;
+  @Autowired private QaClock clock;
+
+  private final List<String> createdUserIds = new ArrayList<>();
+
+  @DynamicPropertySource
+  static void redisProperties(DynamicPropertyRegistry registry) {
+    registry.add("spring.data.redis.host", REDIS::getHost);
+    registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+  }
+
+  @BeforeEach
+  void setUp() {
+    clock.set(BASE_NOW);
+  }
+
+  @AfterEach
+  void cleanup() {
+    for (String userId : createdUserIds) {
+      List<String> sessionIds =
+          jdbcTemplate.queryForList(
+              "SELECT session_id FROM focus_sessions WHERE users_id = ?", String.class, userId);
+      for (String sessionId : sessionIds) {
+        redisTemplate.delete(List.of(hashKey(sessionId), versionKey(sessionId)));
+        redisTemplate.opsForZSet().remove(RECOVERY_DEADLINES, sessionId);
+        redisTemplate.opsForZSet().remove(DISCONNECT_DEADLINES, sessionId);
+      }
+      jdbcTemplate.update(
+          "DELETE FROM reflection_distractions WHERE focus_reflections_id IN "
+              + "(SELECT fr.focus_reflections_id FROM focus_reflections fr "
+              + "JOIN focus_sessions fs ON fr.session_id = fs.session_id WHERE fs.users_id = ?)",
+          userId);
+      jdbcTemplate.update(
+          "DELETE FROM focus_reflections WHERE session_id IN "
+              + "(SELECT session_id FROM focus_sessions WHERE users_id = ?)",
+          userId);
+      jdbcTemplate.update(
+          "DELETE FROM focus_session_outbox WHERE session_id IN "
+              + "(SELECT session_id FROM focus_sessions WHERE users_id = ?)",
+          userId);
+      jdbcTemplate.update(
+          "DELETE FROM focus_intervals WHERE round_id IN "
+              + "(SELECT r.round_id FROM focus_rounds r JOIN focus_sessions s "
+              + "ON r.session_id = s.session_id WHERE s.users_id = ?)",
+          userId);
+      jdbcTemplate.update(
+          "DELETE FROM focus_rounds WHERE session_id IN "
+              + "(SELECT session_id FROM focus_sessions WHERE users_id = ?)",
+          userId);
+      jdbcTemplate.update("DELETE FROM focus_sessions WHERE users_id = ?", userId);
+      jdbcTemplate.update("DELETE FROM todos WHERE users_id = ?", userId);
+      jdbcTemplate.update("DELETE FROM login_sessions WHERE users_id = ?", userId);
+      jdbcTemplate.update("DELETE FROM users WHERE users_id = ?", userId);
+    }
+    createdUserIds.clear();
+  }
+
+  @Test
+  @DisplayName(
+      "BE-19-1: 본인 활성 집중 세션에 본인 To-do를 연결하면 동일 세션을 유지하며 접속·version·Outbox를 원자 저장하고 Redis로 수렴한다")
+  void linksOwnTodoToOwnActiveSessionAndConvergesOutboxToRedis() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long todoIdA = createTodo(accountA.userId(), "자료구조 2장 학습");
+    createTodo(accountB.userId(), "B 대조군 할 일");
+
+    String sessionIdA = startSession(accountA, 25, 5, 4, null);
+    String controlSessionIdB = startSession(accountB, 30, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> roundsBeforeA = fetchRoundRows(sessionIdA);
+    List<Map<String, Object>> intervalsBeforeA = fetchIntervalRows(sessionIdA);
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant linkInstant = BASE_NOW.plus(Duration.ofSeconds(45));
+    clock.set(linkInstant);
+
+    // when
+    MvcResult patchResult =
+        mockMvc
+            .perform(
+                patch(LINK_TODO_PATH, sessionIdA)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper.writeValueAsString(Map.of("todoId", todoIdA))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.status").value("FOCUSING"))
+            .andExpect(jsonPath("$.data.focusMinutes").value(25))
+            .andExpect(jsonPath("$.data.breakMinutes").value(5))
+            .andExpect(jsonPath("$.data.repeatCount").value(4))
+            .andExpect(jsonPath("$.data.startedAt").value("2026-10-13T01:00:00Z"))
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+
+    Map<String, Object> sessionImmediatelyAfterPatch = fetchSessionRow(sessionIdA);
+    Map<String, Object> pendingOutboxImmediatelyAfterPatch = fetchOutboxRow(sessionIdA, 2L);
+
+    drainOutbox();
+
+    Map<String, Object> completedOutboxAfterDelivery = fetchOutboxRow(sessionIdA, 2L);
+    Map<Object, Object> redisHashAfterDelivery =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    String redisVersionAfterDelivery = redisTemplate.opsForValue().get(versionKey(sessionIdA));
+    Double recoveryScoreAfterDelivery =
+        redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA);
+    Double disconnectScoreAfterDelivery =
+        redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA);
+
+    MvcResult activeResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.session.status").value("FOCUSING"))
+            .andExpect(jsonPath("$.data.session.focusMinutes").value(25))
+            .andExpect(jsonPath("$.data.session.breakMinutes").value(5))
+            .andExpect(jsonPath("$.data.session.repeatCount").value(4))
+            .andReturn();
+
+    // then
+    assertThat(patchResult.getResponse().getStatus()).isEqualTo(200);
+    assertThat(activeResult.getResponse().getStatus()).isEqualTo(200);
+
+    long expectedLinkMillis = linkInstant.toEpochMilli();
+    assertThat(((Number) sessionImmediatelyAfterPatch.get("todo_id")).longValue())
+        .isEqualTo(todoIdA);
+    assertThat(((Number) sessionImmediatelyAfterPatch.get("event_version")).longValue())
+        .isEqualTo(2L);
+    assertThat(toEpochMillis(sessionImmediatelyAfterPatch.get("last_seen_at")))
+        .isEqualTo(expectedLinkMillis);
+    assertThat(sessionImmediatelyAfterPatch.get("started_at"))
+        .isEqualTo(sessionBeforeA.get("started_at"));
+    assertThat(sessionImmediatelyAfterPatch.get("status")).isEqualTo("FOCUSING");
+    assertThat(fetchRoundRows(sessionIdA)).isEqualTo(roundsBeforeA);
+    assertThat(fetchIntervalRows(sessionIdA)).isEqualTo(intervalsBeforeA);
+
+    assertThat(pendingOutboxImmediatelyAfterPatch.get("event_type")).isEqualTo("SYNC_SESSION");
+    assertThat(pendingOutboxImmediatelyAfterPatch.get("status")).isEqualTo("PENDING");
+    JsonNode outboxPayload =
+        objectMapper.readTree(String.valueOf(pendingOutboxImmediatelyAfterPatch.get("payload")));
+    assertThat(outboxPayload.path("usersId").asText()).isEqualTo(accountA.userId());
+    assertThat(outboxPayload.path("lastSeenAtEpochMillis").asLong()).isEqualTo(expectedLinkMillis);
+    assertThat(outboxPayload.path("eventVersion").asText()).isEqualTo("2");
+
+    assertThat(completedOutboxAfterDelivery.get("status")).isEqualTo("COMPLETED");
+    assertThat(completedOutboxAfterDelivery.get("processed_at")).isNotNull();
+
+    assertThat(redisVersionAfterDelivery).isEqualTo("2");
+    assertThat(redisHashAfterDelivery.get("users_id")).isEqualTo(accountA.userId());
+    assertThat(redisHashAfterDelivery.get("last_seen_at"))
+        .isEqualTo(Long.toString(expectedLinkMillis));
+    assertThat(redisHashAfterDelivery.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(expectedLinkMillis + 300_000L));
+    assertThat(redisHashAfterDelivery.get("event_version")).isEqualTo("2");
+    assertThat(recoveryScoreAfterDelivery).isEqualTo((double) (expectedLinkMillis + 300_000L));
+    assertThat(disconnectScoreAfterDelivery).isEqualTo((double) (expectedLinkMillis + 90_000L));
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName("BE-19-1: sessionList가 삽입된 비표준 To-do 연결 경로는 404를 반환하고 세션·Outbox·타 사용자 데이터를 변경하지 않는다")
+  void rejectsNonStandardSessionListTodoLinkPathWithoutModifyingSession() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    long todoIdA = createTodo(accountA.userId(), "자료구조 2장 학습");
+    String sessionIdA = startSession(accountA, 25, 5, 4, null);
+    String controlSessionIdB = startSession(accountB, 30, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Integer outboxCountBefore =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM focus_session_outbox WHERE session_id = ?",
+            Integer.class,
+            sessionIdA);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(30)));
+
+    // when
+    mockMvc
+        .perform(
+            patch(NON_STANDARD_LINK_TODO_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", todoIdA))))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.success").value(false));
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM focus_session_outbox WHERE session_id = ?",
+                Integer.class,
+                sessionIdA))
+        .isEqualTo(outboxCountBefore);
+  }
+
+  private String startSession(
+      TestAccount account, int focusMinutes, int breakMinutes, int repeatCount, Long todoId)
+      throws Exception {
+    Map<String, Object> body = new java.util.HashMap<>();
+    body.put("focusMinutes", focusMinutes);
+    body.put("breakMinutes", breakMinutes);
+    body.put("repeatCount", repeatCount);
+    if (todoId != null) {
+      body.put("todoId", todoId);
+    }
+    MvcResult result =
+        mockMvc
+            .perform(
+                post(FOCUS_SESSIONS_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(account))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper.writeValueAsString(body)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").isString())
+            .andReturn();
+    return objectMapper
+        .readTree(result.getResponse().getContentAsString())
+        .path("data")
+        .path("sessionId")
+        .asText();
+  }
+
+  private long createTodo(String userId, String title) {
+    LocalDateTime nowUtc = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    Todo saved =
+        todoRepository.saveAndFlush(
+            new Todo(
+                userId,
+                title,
+                "전공",
+                TodoPriority.HIGH,
+                LocalDate.of(2026, 10, 13),
+                60,
+                null,
+                null,
+                nowUtc));
+    return saved.getId();
+  }
+
+  private void drainOutbox() {
+    List<FocusSessionOutboxClaim> claims = claimService.claimBatch();
+    while (!claims.isEmpty()) {
+      for (FocusSessionOutboxClaim claim : claims) {
+        deliveryService.deliver(claim);
+      }
+      claims = claimService.claimBatch();
+    }
+  }
+
+  private Map<String, Object> fetchSessionRow(String sessionId) {
+    return jdbcTemplate.queryForMap(
+        "SELECT session_id, users_id, todo_id, focus_seconds, break_seconds, repeat_count, "
+            + "status, started_at, updated_at, last_seen_at, event_version "
+            + "FROM focus_sessions WHERE session_id = ?",
+        sessionId);
+  }
+
+  private List<Map<String, Object>> fetchRoundRows(String sessionId) {
+    return jdbcTemplate.queryForList(
+        "SELECT round_id, session_id, round_no, planned_focus_seconds, planned_break_seconds, "
+            + "started_at, focus_completed_at, ended_at "
+            + "FROM focus_rounds WHERE session_id = ? ORDER BY round_no ASC",
+        sessionId);
+  }
+
+  private List<Map<String, Object>> fetchIntervalRows(String sessionId) {
+    return jdbcTemplate.queryForList(
+        "SELECT i.interval_id, i.round_id, i.kind, i.started_at, i.ended_at "
+            + "FROM focus_intervals i "
+            + "JOIN focus_rounds r ON i.round_id = r.round_id "
+            + "WHERE r.session_id = ? ORDER BY i.interval_id ASC",
+        sessionId);
+  }
+
+  private Map<String, Object> fetchOutboxRow(String sessionId, long eventVersion) {
+    return jdbcTemplate.queryForMap(
+        "SELECT outbox_id, session_id, event_type, event_version, payload, status, "
+            + "retry_count, processed_at, last_error "
+            + "FROM focus_session_outbox WHERE session_id = ? AND event_version = ?",
+        sessionId,
+        eventVersion);
+  }
+
+  private TestAccount createActiveAccount() {
+    Instant now = clock.instant();
+    LocalDateTime nowUtc = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
+    User user = userRepository.saveAndFlush(new User(nowUtc));
+    createdUserIds.add(user.getId());
+    jdbcTemplate.update(
+        "UPDATE users SET account_status = 'ACTIVE', nickname = ? WHERE users_id = ?",
+        "qa_" + user.getId().substring(0, 12),
+        user.getId());
+    LoginSession session =
+        loginSessionRepository.saveAndFlush(
+            new LoginSession(user.getId(), nowUtc, nowUtc.plusDays(7)));
+    String accessToken =
+        accessTokenProvider.issue(user.getId(), session.getId(), now.plusSeconds(3600));
+    return new TestAccount(user.getId(), accessToken);
+  }
+
+  private static long toEpochMillis(Object dbTimestamp) {
+    if (dbTimestamp instanceof Timestamp timestamp) {
+      return timestamp.toLocalDateTime().toInstant(ZoneOffset.UTC).toEpochMilli();
+    }
+    if (dbTimestamp instanceof LocalDateTime localDateTime) {
+      return localDateTime.toInstant(ZoneOffset.UTC).toEpochMilli();
+    }
+    throw new IllegalArgumentException("Unsupported timestamp value: " + dbTimestamp);
+  }
+
+  private static String bearer(TestAccount account) {
+    return "Bearer " + account.accessToken();
+  }
+
+  private static String hashKey(String sessionId) {
+    return "focus:session:{" + sessionId + "}";
+  }
+
+  private static String versionKey(String sessionId) {
+    return "focus:session:version:{" + sessionId + "}";
+  }
+
+  private record TestAccount(String userId, String accessToken) {}
+
+  @TestConfiguration(proxyBeanMethods = false)
+  static class ClockConfig {
+    @Bean
+    @Primary
+    QaClock qaClock() {
+      return new QaClock();
+    }
+  }
+
+  private static final class QaClock extends Clock {
+    private final AtomicReference<Instant> time = new AtomicReference<>(BASE_NOW);
+
+    void set(Instant instant) {
+      time.set(instant);
+    }
+
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zoneId) {
+      InstantSource source = this::instant;
+      return source.withZone(zoneId);
+    }
+
+    @Override
+    public Instant instant() {
+      return time.get();
+    }
+  }
+}

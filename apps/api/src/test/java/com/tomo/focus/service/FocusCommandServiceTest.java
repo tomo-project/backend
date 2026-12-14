@@ -167,7 +167,8 @@ class FocusCommandServiceTest {
     FocusSession session =
         new FocusSession(
             command.sessionId(), USER_ID, null, 4, 1500, 300, LocalDateTime.of(2026, 10, 6, 1, 0));
-    when(focusSessionRepository.findById(command.sessionId())).thenReturn(Optional.of(session));
+    when(focusSessionRepository.findByIdForUpdate(command.sessionId()))
+        .thenReturn(Optional.of(session));
 
     // when
     FocusSessionTodoLinkResult result = focusCommandService.getSessionForTodoLink(command);
@@ -187,7 +188,8 @@ class FocusCommandServiceTest {
     // given
     LinkFocusSessionTodoCommand command =
         new LinkFocusSessionTodoCommand(USER_ID, "missing-session", 1L);
-    when(focusSessionRepository.findById(command.sessionId())).thenReturn(Optional.empty());
+    when(focusSessionRepository.findByIdForUpdate(command.sessionId()))
+        .thenReturn(Optional.empty());
 
     // when
     Throwable thrown = catchThrowable(() -> focusCommandService.getSessionForTodoLink(command));
@@ -216,7 +218,8 @@ class FocusCommandServiceTest {
             1500,
             300,
             LocalDateTime.now(ZoneOffset.UTC));
-    when(focusSessionRepository.findById(command.sessionId())).thenReturn(Optional.of(session));
+    when(focusSessionRepository.findByIdForUpdate(command.sessionId()))
+        .thenReturn(Optional.of(session));
 
     // when
     Throwable thrown = catchThrowable(() -> focusCommandService.getSessionForTodoLink(command));
@@ -228,5 +231,33 @@ class FocusCommandServiceTest {
             exception ->
                 assertThat(exception.getErrorCode())
                     .isEqualTo(FocusErrorCode.FOCUS_SESSION_TODO_LINK_FORBIDDEN));
+  }
+
+  @Test
+  @DisplayName("To-do 연결 시 접속 시각·이벤트 버전 갱신과 Outbox 발행을 함께 수행한다")
+  void linksTodoAndPublishesContactOutbox() {
+    // given
+    LinkFocusSessionTodoCommand command =
+        new LinkFocusSessionTodoCommand(USER_ID, "session_01J9ABCDEF", 1L);
+    LocalDateTime now = LocalDateTime.of(2026, 10, 6, 1, 0);
+    FocusSession updatedSession =
+        new FocusSession(command.sessionId(), USER_ID, 1L, 4, 1500, 300, now);
+    when(focusSessionRepository.updateTodoId(
+            command.sessionId(),
+            USER_ID,
+            1L,
+            now,
+            List.of(FocusSessionStatus.COMPLETED, FocusSessionStatus.STOPPED)))
+        .thenReturn(1);
+    when(focusSessionRepository.recordSuccessfulContact(command.sessionId(), now)).thenReturn(1);
+    when(focusSessionRepository.findById(command.sessionId()))
+        .thenReturn(Optional.of(updatedSession));
+
+    // when
+    focusCommandService.linkTodo(command);
+
+    // then
+    verify(focusSessionRepository).recordSuccessfulContact(command.sessionId(), now);
+    verify(outboxPublisher).publish(updatedSession, now);
   }
 }
