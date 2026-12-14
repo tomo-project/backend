@@ -3680,6 +3680,117 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-EDGE-05: PAUSED 120초 동안 순공 60초·잔여 1440초를 고정하고 RESUME 시 now+1440초 재계산 및 새 FOCUS 구간을 생성한다")
+  void freezesFocusTimeDuringPausedAndRecalculatesPhaseEndsAtOnResume() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    clock.set(BASE_NOW);
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant pauseAt = BASE_NOW.plusSeconds(60);
+    clock.set(pauseAt);
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("PAUSED"))
+        .andExpect(jsonPath("$.data.phaseRemainingSeconds").value(1440));
+
+    clock.set(pauseAt.plusSeconds(60));
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("PAUSED"))
+        .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1440));
+
+    Instant resumeAt = pauseAt.plusSeconds(120);
+    Instant expectedResumedEndsAt = resumeAt.plusSeconds(1440);
+    Instant postResumePollAt = resumeAt.plusSeconds(10);
+
+    // when
+    clock.set(resumeAt);
+    MvcResult pausedActiveResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.session.status").value("PAUSED"))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1440))
+            .andReturn();
+
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "RESUME"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.previousStatus").value("PAUSED"))
+        .andExpect(jsonPath("$.data.status").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.action").value("RESUME"))
+        .andExpect(jsonPath("$.data.phaseRemainingSeconds").value(1440))
+        .andExpect(jsonPath("$.data.phaseEndsAt").value(expectedResumedEndsAt.toString()));
+
+    clock.set(postResumePollAt);
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.status").value("FOCUSING"))
+        .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1430))
+        .andExpect(jsonPath("$.data.session.phaseEndsAt").value(expectedResumedEndsAt.toString()));
+    drainOutbox();
+
+    // then
+    assertThat(
+            objectMapper
+                .readTree(pausedActiveResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .path("phaseEndsAt")
+                .isNull())
+        .isTrue();
+
+    List<Map<String, Object>> intervals = fetchIntervalRows(sessionIdA);
+    assertThat(intervals).hasSize(3);
+    assertThat(intervals.get(0).get("kind")).isEqualTo("FOCUS");
+    assertThat(toEpochMillis(intervals.get(0).get("started_at")))
+        .isEqualTo(BASE_NOW.toEpochMilli());
+    assertThat(toEpochMillis(intervals.get(0).get("ended_at"))).isEqualTo(pauseAt.toEpochMilli());
+
+    assertThat(intervals.get(1).get("kind")).isEqualTo("PAUSE");
+    assertThat(toEpochMillis(intervals.get(1).get("started_at"))).isEqualTo(pauseAt.toEpochMilli());
+    assertThat(toEpochMillis(intervals.get(1).get("ended_at"))).isEqualTo(resumeAt.toEpochMilli());
+
+    assertThat(intervals.get(2).get("kind")).isEqualTo("FOCUS");
+    assertThat(toEpochMillis(intervals.get(2).get("started_at")))
+        .isEqualTo(resumeAt.toEpochMilli());
+    assertThat(intervals.get(2).get("ended_at")).isNull();
+
+    Map<String, Object> sessionAfterA = fetchSessionRow(sessionIdA);
+    long finalVersionA = ((Number) sessionAfterA.get("event_version")).longValue();
+    assertThat(toEpochMillis(sessionAfterA.get("last_seen_at")))
+        .isEqualTo(postResumePollAt.toEpochMilli());
+    assertThat(fetchOutboxRow(sessionIdA, finalVersionA).get("status")).isEqualTo("COMPLETED");
+    Map<Object, Object> redisAfterA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(redisAfterA.get("last_seen_at"))
+        .isEqualTo(Long.toString(postResumePollAt.toEpochMilli()));
+    assertThat(redisAfterA.get("event_version")).isEqualTo(Long.toString(finalVersionA));
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
   private String saveEndedSessionFixture(
       String userId,
       Long todoId,
