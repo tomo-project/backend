@@ -26,6 +26,7 @@ import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.FocusSessionOutboxClaimService;
 import com.tomo.focus.service.FocusSessionOutboxClaimService.FocusSessionOutboxClaim;
 import com.tomo.focus.service.FocusSessionOutboxDeliveryService;
+import com.tomo.focus.service.FocusSessionOutboxPublisher;
 import com.tomo.focus.service.FocusSessionOutboxRetryService;
 import com.tomo.focus.service.FocusSessionOutboxScheduler;
 import com.tomo.focus.service.FocusSessionRecoveryScheduler;
@@ -70,6 +71,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
@@ -138,6 +140,7 @@ class FocusTimerQaIntegrationTest {
   @Autowired private FocusSessionOutboxClaimService claimService;
   @Autowired private FocusSessionOutboxDeliveryService deliveryService;
   @Autowired private FocusSessionOutboxRetryService retryService;
+  @MockitoSpyBean private FocusSessionOutboxPublisher outboxPublisher;
   @MockitoSpyBean private FocusSessionRedisClient redisClient;
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private TransactionTemplate transactionTemplate;
@@ -159,7 +162,7 @@ class FocusTimerQaIntegrationTest {
 
   @AfterEach
   void cleanup() {
-    reset(redisClient);
+    reset(outboxPublisher, redisClient);
     for (String userId : createdUserIds) {
       List<String> sessionIds =
           jdbcTemplate.queryForList(
@@ -4747,6 +4750,248 @@ class FocusTimerQaIntegrationTest {
       assertThat(redisTemplate.hasKey(hashKey(endedId))).isFalse();
     }
 
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-19: 생성·active GET·To-do 연결·연장에서 Outbox INSERT 실패 시 500 INTERNAL_SERVER_ERROR를 반환하고 DB 변경을 모두 롤백하며 Redis를 선반영하지 않는다")
+  void rollsBackCreateActiveLinkAndExtendWhenOutboxInsertFails() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountCreate = createActiveAccount();
+    TestAccount accountActive = createActiveAccount();
+    TestAccount accountLink = createActiveAccount();
+    PreparedSessionFixture extendFixture = prepareActiveStateFixture("AWAITING_EXTENSION");
+
+    clock.set(BASE_NOW);
+    TestAccount accountB = createActiveAccount();
+    String activeId = startSession(accountActive, 25, 5, 2, null);
+    String linkId = startSession(accountLink, 25, 5, 2, null);
+    long todoId = createTodo(accountLink.userId(), "롤백 대상 할 일");
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> activeBefore = fetchSessionRow(activeId);
+    int activeOutboxBefore = countOutboxRows(activeId);
+    Map<Object, Object> activeRedisBefore = redisTemplate.opsForHash().entries(hashKey(activeId));
+
+    Map<String, Object> linkBefore = fetchSessionRow(linkId);
+    int linkOutboxBefore = countOutboxRows(linkId);
+    Map<Object, Object> linkRedisBefore = redisTemplate.opsForHash().entries(hashKey(linkId));
+
+    Map<String, Object> extendBefore = fetchSessionRow(extendFixture.sessionId());
+    List<Map<String, Object>> extendRoundsBefore = fetchRoundRows(extendFixture.sessionId());
+    List<Map<String, Object>> extendIntervalsBefore = fetchIntervalRows(extendFixture.sessionId());
+    int extendOutboxBefore = countOutboxRows(extendFixture.sessionId());
+    Map<Object, Object> extendRedisBefore =
+        redisTemplate.opsForHash().entries(hashKey(extendFixture.sessionId()));
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    doThrow(new DataAccessResourceFailureException("simulated outbox insert failure"))
+        .when(outboxPublisher)
+        .publish(any(), any());
+
+    clock.set(BASE_NOW.plusSeconds(80));
+
+    // when
+    mockMvc
+        .perform(
+            post(FOCUS_SESSIONS_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountCreate))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        Map.of("focusMinutes", 25, "breakMinutes", 5, "repeatCount", 2))))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountActive)))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+    mockMvc
+        .perform(
+            patch(LINK_TODO_PATH, linkId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountLink))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("todoId", todoId))))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+    mockMvc
+        .perform(
+            post(EXTENSION_PATH, extendFixture.sessionId())
+                .header(HttpHeaders.AUTHORIZATION, bearer(extendFixture.account()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("extensionMinute", 5))))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+    // then
+    assertThat(countSessionsByUserId(accountCreate.userId())).isEqualTo(0);
+
+    assertThat(fetchSessionRow(activeId)).isEqualTo(activeBefore);
+    assertThat(countOutboxRows(activeId)).isEqualTo(activeOutboxBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(activeId))).isEqualTo(activeRedisBefore);
+
+    assertThat(fetchSessionRow(linkId)).isEqualTo(linkBefore);
+    assertThat(countOutboxRows(linkId)).isEqualTo(linkOutboxBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(linkId))).isEqualTo(linkRedisBefore);
+
+    assertThat(fetchSessionRow(extendFixture.sessionId())).isEqualTo(extendBefore);
+    assertThat(fetchRoundRows(extendFixture.sessionId())).isEqualTo(extendRoundsBefore);
+    assertThat(fetchIntervalRows(extendFixture.sessionId())).isEqualTo(extendIntervalsBefore);
+    assertThat(countOutboxRows(extendFixture.sessionId())).isEqualTo(extendOutboxBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(extendFixture.sessionId())))
+        .isEqualTo(extendRedisBefore);
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-19: 상태 변경(PAUSE) 및 종료 삭제(STOP)에서 Outbox INSERT 실패 시 500을 반환하고 세션·구간·버전·Outbox·Redis를 모두 롤백 유지한다")
+  void rollsBackStatusChangeAndTerminalDeleteEventWhenOutboxInsertFails() throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountPause = createActiveAccount();
+    TestAccount accountStop = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String pauseId = startSession(accountPause, 25, 5, 2, null);
+    String stopId = startSession(accountStop, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> pauseBefore = fetchSessionRow(pauseId);
+    List<Map<String, Object>> pauseIntervalsBefore = fetchIntervalRows(pauseId);
+    int pauseOutboxBefore = countOutboxRows(pauseId);
+    Map<Object, Object> pauseRedisBefore = redisTemplate.opsForHash().entries(hashKey(pauseId));
+
+    Map<String, Object> stopBefore = fetchSessionRow(stopId);
+    List<Map<String, Object>> stopRoundsBefore = fetchRoundRows(stopId);
+    List<Map<String, Object>> stopIntervalsBefore = fetchIntervalRows(stopId);
+    int stopOutboxBefore = countOutboxRows(stopId);
+    Map<Object, Object> stopRedisBefore = redisTemplate.opsForHash().entries(hashKey(stopId));
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    doThrow(new DataAccessResourceFailureException("simulated outbox commit failure"))
+        .when(outboxPublisher)
+        .publish(any(), any());
+
+    clock.set(BASE_NOW.plusSeconds(60));
+
+    // when
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, pauseId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountPause))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, stopId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountStop))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "STOP"))))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+    // then
+    assertThat(fetchSessionRow(pauseId)).isEqualTo(pauseBefore);
+    assertThat(fetchIntervalRows(pauseId)).isEqualTo(pauseIntervalsBefore);
+    assertThat(countOutboxRows(pauseId)).isEqualTo(pauseOutboxBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(pauseId))).isEqualTo(pauseRedisBefore);
+
+    assertThat(fetchSessionRow(stopId)).isEqualTo(stopBefore);
+    assertThat(fetchRoundRows(stopId)).isEqualTo(stopRoundsBefore);
+    assertThat(fetchIntervalRows(stopId)).isEqualTo(stopIntervalsBefore);
+    assertThat(countOutboxRows(stopId)).isEqualTo(stopOutboxBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(stopId))).isEqualTo(stopRedisBefore);
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-19: 만료 자동 정산 중 Outbox INSERT 실패 시 500을 반환해 정산을 보류하고 복구 기한을 연장하지 않으며 복구 후 재조회 시 정상 정산한다")
+  void defersExpiredAutoSettlementWithoutExtendingRecoveryDeadlineWhenOutboxInsertFails()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> intervalsBeforeA = fetchIntervalRows(sessionIdA);
+    int outboxCountBeforeA = countOutboxRows(sessionIdA);
+    Map<Object, Object> redisBeforeA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    doThrow(new DataAccessResourceFailureException("simulated delete outbox failure"))
+        .when(outboxPublisher)
+        .publish(any(), any());
+
+    Instant expiredAt = BASE_NOW.plusSeconds(300);
+    clock.set(expiredAt);
+
+    // when
+    mockMvc
+        .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"));
+
+    Map<String, Object> sessionAfterFailureA = fetchSessionRow(sessionIdA);
+    List<Map<String, Object>> intervalsAfterFailureA = fetchIntervalRows(sessionIdA);
+    int outboxAfterFailureA = countOutboxRows(sessionIdA);
+    Map<Object, Object> redisAfterFailureA =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+
+    reset(outboxPublisher);
+    MvcResult recoveredResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andReturn();
+    drainOutbox();
+
+    // then
+    assertThat(sessionAfterFailureA).isEqualTo(sessionBeforeA);
+    assertThat(intervalsAfterFailureA).isEqualTo(intervalsBeforeA);
+    assertThat(outboxAfterFailureA).isEqualTo(outboxCountBeforeA);
+    assertThat(redisAfterFailureA).isEqualTo(redisBeforeA);
+
+    assertThat(
+            objectMapper
+                .readTree(recoveredResult.getResponse().getContentAsString())
+                .path("data")
+                .path("session")
+                .isNull())
+        .isTrue();
+    assertThat(fetchSessionRow(sessionIdA).get("status")).isEqualTo("STOPPED");
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
     assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
     assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
         .isEqualTo(controlRedisBeforeB);
