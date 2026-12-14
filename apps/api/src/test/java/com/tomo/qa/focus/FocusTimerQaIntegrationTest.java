@@ -955,6 +955,159 @@ class FocusTimerQaIntegrationTest {
     assertThat(redisTemplate.opsForValue().get(versionKey(outcomeB.sessionId()))).isEqualTo("1");
   }
 
+  @Test
+  @DisplayName(
+      "BE-21-1: FOCUSING에서 PAUSE 후 120초간 순공 60초·잔여 1440초가 고정되고 RESUME 시 now+1440초와 비중첩 구간·Outbox·Redis가 일치한다")
+  void transitionsFocusingToPausedAndResumesWithFrozenRemainingTimeAndNonOverlappingIntervals()
+      throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    Instant t0 = BASE_NOW;
+    clock.set(t0);
+
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    Instant tPause = t0.plus(Duration.ofSeconds(60));
+    Instant tPollMid = tPause.plus(Duration.ofSeconds(60));
+    Instant tResume = tPause.plus(Duration.ofSeconds(120));
+    Instant tAfterResume = tResume.plus(Duration.ofSeconds(10));
+
+    // when
+    clock.set(tPause);
+    MvcResult pauseResult =
+        mockMvc
+            .perform(
+                patch(STATUS_PATH, sessionIdA)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.previousStatus").value("FOCUSING"))
+            .andExpect(jsonPath("$.data.status").value("PAUSED"))
+            .andExpect(jsonPath("$.data.action").value("PAUSE"))
+            .andExpect(jsonPath("$.data.phaseRemainingSeconds").value(1440))
+            .andExpect(jsonPath("$.data.phaseEndsAt").isEmpty())
+            .andExpect(jsonPath("$.meta.requestId").exists())
+            .andExpect(jsonPath("$.meta.timestamp").isNotEmpty())
+            .andReturn();
+    Map<String, Object> pauseOutboxPending = fetchOutboxRow(sessionIdA, 2L);
+    drainOutbox();
+
+    clock.set(tPollMid);
+    fetchActiveSession(accountA);
+    drainOutbox();
+
+    clock.set(tResume);
+    MvcResult pausedActiveResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.session.status").value("PAUSED"))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1440))
+            .andExpect(jsonPath("$.data.session.phaseEndsAt").isEmpty())
+            .andReturn();
+    drainOutbox();
+
+    MvcResult resumeResult =
+        mockMvc
+            .perform(
+                patch(STATUS_PATH, sessionIdA)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper.writeValueAsString(Map.of("action", "RESUME"))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.previousStatus").value("PAUSED"))
+            .andExpect(jsonPath("$.data.status").value("FOCUSING"))
+            .andExpect(jsonPath("$.data.action").value("RESUME"))
+            .andExpect(jsonPath("$.data.phaseRemainingSeconds").value(1440))
+            .andExpect(jsonPath("$.data.phaseEndsAt").value(tResume.plusSeconds(1440).toString()))
+            .andReturn();
+    Map<String, Object> sessionAfterResume = fetchSessionRow(sessionIdA);
+    Map<String, Object> resumeOutboxPending = fetchOutboxRow(sessionIdA, 5L);
+    drainOutbox();
+
+    Map<String, Object> resumeOutboxCompleted = fetchOutboxRow(sessionIdA, 5L);
+    Map<Object, Object> redisAfterResume = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    String redisVersionAfterResume = redisTemplate.opsForValue().get(versionKey(sessionIdA));
+    Double recoveryScoreAfterResume =
+        redisTemplate.opsForZSet().score(RECOVERY_DEADLINES, sessionIdA);
+    Double disconnectScoreAfterResume =
+        redisTemplate.opsForZSet().score(DISCONNECT_DEADLINES, sessionIdA);
+
+    clock.set(tAfterResume);
+    MvcResult activeAfterResumeResult =
+        mockMvc
+            .perform(get(ACTIVE_SESSION_PATH).header(HttpHeaders.AUTHORIZATION, bearer(accountA)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.session.sessionId").value(sessionIdA))
+            .andExpect(jsonPath("$.data.session.status").value("FOCUSING"))
+            .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(1430))
+            .andExpect(
+                jsonPath("$.data.session.phaseEndsAt").value(tResume.plusSeconds(1440).toString()))
+            .andReturn();
+
+    // then
+    assertThat(pauseResult.getResponse().getStatus()).isEqualTo(200);
+    assertThat(pausedActiveResult.getResponse().getStatus()).isEqualTo(200);
+    assertThat(resumeResult.getResponse().getStatus()).isEqualTo(200);
+    assertThat(activeAfterResumeResult.getResponse().getStatus()).isEqualTo(200);
+
+    assertThat(pauseOutboxPending.get("event_type")).isEqualTo("SYNC_SESSION");
+    assertThat(pauseOutboxPending.get("status")).isEqualTo("PENDING");
+    assertThat(resumeOutboxPending.get("event_type")).isEqualTo("SYNC_SESSION");
+    assertThat(resumeOutboxPending.get("status")).isEqualTo("PENDING");
+    assertThat(resumeOutboxCompleted.get("status")).isEqualTo("COMPLETED");
+
+    long expectedResumeMillis = tResume.toEpochMilli();
+    assertThat(sessionAfterResume.get("status")).isEqualTo("FOCUSING");
+    assertThat(((Number) sessionAfterResume.get("event_version")).longValue()).isEqualTo(5L);
+    assertThat(toEpochMillis(sessionAfterResume.get("last_seen_at")))
+        .isEqualTo(expectedResumeMillis);
+
+    List<Map<String, Object>> intervals = fetchIntervalRows(sessionIdA);
+    assertThat(intervals).hasSize(3);
+    assertThat(intervals.get(0).get("kind")).isEqualTo("FOCUS");
+    assertThat(toEpochMillis(intervals.get(0).get("started_at"))).isEqualTo(t0.toEpochMilli());
+    assertThat(toEpochMillis(intervals.get(0).get("ended_at"))).isEqualTo(tPause.toEpochMilli());
+    assertThat(
+            toEpochMillis(intervals.get(0).get("ended_at"))
+                - toEpochMillis(intervals.get(0).get("started_at")))
+        .isEqualTo(60_000L);
+
+    assertThat(intervals.get(1).get("kind")).isEqualTo("PAUSE");
+    assertThat(toEpochMillis(intervals.get(1).get("started_at"))).isEqualTo(tPause.toEpochMilli());
+    assertThat(toEpochMillis(intervals.get(1).get("ended_at"))).isEqualTo(expectedResumeMillis);
+
+    assertThat(intervals.get(2).get("kind")).isEqualTo("FOCUS");
+    assertThat(toEpochMillis(intervals.get(2).get("started_at"))).isEqualTo(expectedResumeMillis);
+    assertThat(intervals.get(2).get("ended_at")).isNull();
+
+    assertThat(redisVersionAfterResume).isEqualTo("5");
+    assertThat(redisAfterResume.get("users_id")).isEqualTo(accountA.userId());
+    assertThat(redisAfterResume.get("last_seen_at")).isEqualTo(Long.toString(expectedResumeMillis));
+    assertThat(redisAfterResume.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(expectedResumeMillis + 300_000L));
+    assertThat(redisAfterResume.get("event_version")).isEqualTo("5");
+    assertThat(recoveryScoreAfterResume).isEqualTo((double) (expectedResumeMillis + 300_000L));
+    assertThat(disconnectScoreAfterResume).isEqualTo((double) (expectedResumeMillis + 90_000L));
+
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
   private Callable<StartOutcome> concurrentStartTask(
       CountDownLatch startLatch, String accessToken, String requestBody) {
     return () -> {
