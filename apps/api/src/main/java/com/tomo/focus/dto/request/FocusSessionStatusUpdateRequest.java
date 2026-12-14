@@ -1,5 +1,6 @@
 package com.tomo.focus.dto.request;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.tomo.focus.entity.FocusSessionAction;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
@@ -16,4 +17,5 @@ public record FocusSessionStatusUpdateRequest(
             example = "PAUSE",
             requiredMode = Schema.RequiredMode.REQUIRED)
         @NotNull
+        @JsonDeserialize(using = StrictFocusSessionActionDeserializer.class)
         FocusSessionAction action) {}

@@ -1108,6 +1108,297 @@ class FocusTimerQaIntegrationTest {
         .isEqualTo(controlRedisBeforeB);
   }
 
+  @Test
+  @DisplayName(
+      "BE-21-2: 활성 상태에서 허용되지 않은 action을 요청하면 409 INVALID_FOCUS_SESSION_STATE로 거부하고 last_seen_at·version·Outbox·Redis를 유지한다")
+  void rejectsDisallowedStatusActionsInActiveStatesWithoutMutatingSession() throws Exception {
+    // given
+    TestAccount controlB = createActiveAccount();
+    String controlSessionIdB = startSession(controlB, 25, 5, 2, null);
+    drainOutbox();
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    List<DisallowedTransitionCase> cases =
+        List.of(
+            new DisallowedTransitionCase("PAUSED", "PAUSE"),
+            new DisallowedTransitionCase("FOCUSING", "RESUME"),
+            new DisallowedTransitionCase("RESTING", "PAUSE"),
+            new DisallowedTransitionCase("RESTING", "RESUME"),
+            new DisallowedTransitionCase("AWAITING_EXTENSION", "PAUSE"),
+            new DisallowedTransitionCase("AWAITING_EXTENSION", "RESUME"),
+            new DisallowedTransitionCase("AWAITING_EXTENSION", "STOP"),
+            new DisallowedTransitionCase("FOCUSING", "COMPLETE"),
+            new DisallowedTransitionCase("PAUSED", "COMPLETE"),
+            new DisallowedTransitionCase("RESTING", "COMPLETE"));
+
+    List<PreparedSessionFixture> fixtures = new ArrayList<>();
+    for (DisallowedTransitionCase transitionCase : cases) {
+      fixtures.add(prepareActiveStateFixture(transitionCase.initialState()));
+    }
+    drainOutbox();
+
+    List<Map<String, Object>> rowsBefore = new ArrayList<>();
+    List<List<Map<String, Object>>> roundsBefore = new ArrayList<>();
+    List<List<Map<String, Object>>> intervalsBefore = new ArrayList<>();
+    List<Integer> outboxCountsBefore = new ArrayList<>();
+    List<Map<Object, Object>> redisHashesBefore = new ArrayList<>();
+    for (PreparedSessionFixture fixture : fixtures) {
+      rowsBefore.add(fetchSessionRow(fixture.sessionId()));
+      roundsBefore.add(fetchRoundRows(fixture.sessionId()));
+      intervalsBefore.add(fetchIntervalRows(fixture.sessionId()));
+      outboxCountsBefore.add(countOutboxRows(fixture.sessionId()));
+      redisHashesBefore.add(redisTemplate.opsForHash().entries(hashKey(fixture.sessionId())));
+    }
+
+    clock.set(clock.instant().plus(Duration.ofSeconds(45)));
+
+    // when
+    for (int i = 0; i < cases.size(); i++) {
+      PreparedSessionFixture fixture = fixtures.get(i);
+      mockMvc
+          .perform(
+              patch(STATUS_PATH, fixture.sessionId())
+                  .header(HttpHeaders.AUTHORIZATION, bearer(fixture.account()))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      objectMapper.writeValueAsString(Map.of("action", cases.get(i).action()))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"))
+          .andExpect(jsonPath("$.meta.requestId").exists())
+          .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    }
+
+    drainOutbox();
+
+    // then
+    for (int i = 0; i < fixtures.size(); i++) {
+      String sessionId = fixtures.get(i).sessionId();
+      assertThat(fetchSessionRow(sessionId)).isEqualTo(rowsBefore.get(i));
+      assertThat(fetchRoundRows(sessionId)).isEqualTo(roundsBefore.get(i));
+      assertThat(fetchIntervalRows(sessionId)).isEqualTo(intervalsBefore.get(i));
+      assertThat(countOutboxRows(sessionId)).isEqualTo(outboxCountsBefore.get(i));
+      assertThat(redisTemplate.opsForHash().entries(hashKey(sessionId)))
+          .isEqualTo(redisHashesBefore.get(i));
+    }
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-21-2: 종료된 세션(COMPLETED·STOPPED)에 모든 상태 변경 action을 요청하면 409 INVALID_FOCUS_SESSION_STATE로 거부한다")
+  void rejectsAllStatusActionsOnTerminalSessionsWithoutSideEffects() throws Exception {
+    // given
+    TestAccount completedAccount = createActiveAccount();
+    TestAccount stoppedAccount = createActiveAccount();
+    TestAccount controlB = createActiveAccount();
+
+    String completedSessionId = startSession(completedAccount, 1, 0, 1, null);
+    String stoppedSessionId = startSession(stoppedAccount, 25, 5, 2, null);
+    String controlSessionIdB = startSession(controlB, 25, 5, 2, null);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(65)));
+    updateSessionStatus(completedAccount, completedSessionId, "COMPLETE");
+    updateSessionStatus(stoppedAccount, stoppedSessionId, "STOP");
+    drainOutbox();
+
+    Map<String, Object> completedRowBefore = fetchSessionRow(completedSessionId);
+    Map<String, Object> stoppedRowBefore = fetchSessionRow(stoppedSessionId);
+    Map<String, Object> controlRowBeforeB = fetchSessionRow(controlSessionIdB);
+    int completedOutboxBefore = countOutboxRows(completedSessionId);
+    int stoppedOutboxBefore = countOutboxRows(stoppedSessionId);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(110)));
+    List<String> allActions = List.of("PAUSE", "RESUME", "STOP", "COMPLETE");
+
+    // when
+    for (String action : allActions) {
+      mockMvc
+          .perform(
+              patch(STATUS_PATH, completedSessionId)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(completedAccount))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("action", action))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+      mockMvc
+          .perform(
+              patch(STATUS_PATH, stoppedSessionId)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(stoppedAccount))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("action", action))))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+    }
+
+    // then
+    assertThat(fetchSessionRow(completedSessionId)).isEqualTo(completedRowBefore);
+    assertThat(fetchSessionRow(stoppedSessionId)).isEqualTo(stoppedRowBefore);
+    assertThat(countOutboxRows(completedSessionId)).isEqualTo(completedOutboxBefore);
+    assertThat(countOutboxRows(stoppedSessionId)).isEqualTo(stoppedOutboxBefore);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(completedSessionId))).isEmpty();
+    assertThat(redisTemplate.opsForHash().entries(hashKey(stoppedSessionId))).isEmpty();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlRowBeforeB);
+  }
+
+  @Test
+  @DisplayName("BE-21-2: 자동 전환 시각 직전에는 기존 상태 규칙을, 도래 경계에서는 자동 전환된 단계 규칙을 요청 action보다 우선 적용한다")
+  void appliesElapsedPhaseTransitionBeforeValidatingRequestedAction() throws Exception {
+    // given
+    TestAccount restingBoundaryAccount = createActiveAccount();
+    TestAccount awaitingBoundaryAccount = createActiveAccount();
+
+    String restingBoundarySessionId = startSession(restingBoundaryAccount, 1, 5, 2, null);
+    String awaitingBoundarySessionId = startSession(awaitingBoundaryAccount, 1, 0, 1, null);
+    drainOutbox();
+
+    Map<String, Object> restingRowBefore = fetchSessionRow(restingBoundarySessionId);
+    Map<String, Object> awaitingRowBefore = fetchSessionRow(awaitingBoundarySessionId);
+    int restingOutboxBefore = countOutboxRows(restingBoundarySessionId);
+    int awaitingOutboxBefore = countOutboxRows(awaitingBoundarySessionId);
+
+    // when
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(59)));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, awaitingBoundarySessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(awaitingBoundaryAccount))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "COMPLETE"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(60)));
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, restingBoundarySessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(restingBoundaryAccount))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, awaitingBoundarySessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(awaitingBoundaryAccount))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.success").value(false))
+        .andExpect(jsonPath("$.error.code").value("INVALID_FOCUS_SESSION_STATE"));
+
+    Map<String, Object> awaitingRowAfterFailedPause = fetchSessionRow(awaitingBoundarySessionId);
+    int awaitingOutboxAfterFailedPause = countOutboxRows(awaitingBoundarySessionId);
+
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, awaitingBoundarySessionId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(awaitingBoundaryAccount))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "COMPLETE"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.previousStatus").value("AWAITING_EXTENSION"))
+        .andExpect(jsonPath("$.data.status").value("COMPLETED"));
+
+    drainOutbox();
+
+    // then
+    assertThat(fetchSessionRow(restingBoundarySessionId)).isEqualTo(restingRowBefore);
+    assertThat(countOutboxRows(restingBoundarySessionId)).isEqualTo(restingOutboxBefore);
+    assertThat(awaitingRowAfterFailedPause).isEqualTo(awaitingRowBefore);
+    assertThat(awaitingOutboxAfterFailedPause).isEqualTo(awaitingOutboxBefore);
+    assertThat(fetchSessionRow(awaitingBoundarySessionId).get("status")).isEqualTo("COMPLETED");
+    assertThat(redisTemplate.opsForHash().entries(hashKey(awaitingBoundarySessionId))).isEmpty();
+  }
+
+  @Test
+  @DisplayName(
+      "BE-21-2: 유효하지 않은 action 문자열·숫자 또는 누락된 요청 본문은 400 INVALID_REQUEST로 거부하고 세션과 Outbox를 유지한다")
+  void rejectsInvalidOrMissingStatusActionWithBadRequest() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> sessionBeforeA = fetchSessionRow(sessionIdA);
+    Map<String, Object> controlSessionBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> redisBeforeA = redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    int outboxCountBeforeA = countOutboxRows(sessionIdA);
+
+    clock.set(BASE_NOW.plus(Duration.ofSeconds(45)));
+    List<String> invalidBodies =
+        List.of(
+            "{}",
+            "{\"action\":null}",
+            "{\"action\":\"\"}",
+            "{\"action\":\"UNKNOWN\"}",
+            "{\"action\":\"pause\"}",
+            "{\"action\":0}",
+            "{\"action\":\"0\"}");
+
+    // when
+    for (String invalidBody : invalidBodies) {
+      mockMvc
+          .perform(
+              patch(STATUS_PATH, sessionIdA)
+                  .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(invalidBody))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.success").value(false))
+          .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"))
+          .andExpect(jsonPath("$.meta.requestId").exists())
+          .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    }
+
+    // then
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeA);
+    assertThat(countOutboxRows(sessionIdA)).isEqualTo(outboxCountBeforeA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(sessionIdA))).isEqualTo(redisBeforeA);
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlSessionBeforeB);
+  }
+
+  private PreparedSessionFixture prepareActiveStateFixture(String targetState) throws Exception {
+    clock.set(BASE_NOW);
+    TestAccount account = createActiveAccount();
+    if ("FOCUSING".equals(targetState)) {
+      String sessionId = startSession(account, 25, 5, 2, null);
+      return new PreparedSessionFixture(account, sessionId);
+    }
+    if ("PAUSED".equals(targetState)) {
+      String sessionId = startSession(account, 25, 5, 2, null);
+      clock.set(BASE_NOW.plus(Duration.ofSeconds(10)));
+      updateSessionStatus(account, sessionId, "PAUSE");
+      return new PreparedSessionFixture(account, sessionId);
+    }
+    if ("RESTING".equals(targetState)) {
+      String sessionId = startSession(account, 1, 5, 2, null);
+      clock.set(BASE_NOW.plus(Duration.ofSeconds(65)));
+      fetchActiveSession(account);
+      return new PreparedSessionFixture(account, sessionId);
+    }
+    if ("AWAITING_EXTENSION".equals(targetState)) {
+      String sessionId = startSession(account, 1, 0, 1, null);
+      clock.set(BASE_NOW.plus(Duration.ofSeconds(65)));
+      fetchActiveSession(account);
+      return new PreparedSessionFixture(account, sessionId);
+    }
+    throw new IllegalArgumentException("Unsupported active state: " + targetState);
+  }
+
   private Callable<StartOutcome> concurrentStartTask(
       CountDownLatch startLatch, String accessToken, String requestBody) {
     return () -> {
@@ -1303,6 +1594,10 @@ class FocusTimerQaIntegrationTest {
   private record TestAccount(String userId, String accessToken) {}
 
   private record StartOutcome(int status, String errorCode, String sessionId) {}
+
+  private record DisallowedTransitionCase(String initialState, String action) {}
+
+  private record PreparedSessionFixture(TestAccount account, String sessionId) {}
 
   @TestConfiguration(proxyBeanMethods = false)
   static class ClockConfig {
