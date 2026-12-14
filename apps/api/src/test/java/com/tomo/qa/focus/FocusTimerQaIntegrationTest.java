@@ -2485,6 +2485,194 @@ class FocusTimerQaIntegrationTest {
         .doesNotContain(nextMonthFirstSecondId);
   }
 
+  @Test
+  @DisplayName(
+      "BE-24-2: 조건 일치 종료 세션이 0건인 사용자는 타 사용자 종료 세션과 본인 활성 세션이 있어도 전 기간·페이지에서 200 빈 목록을 반환한다")
+  void returnsEmpty200ListWhenAccountHasNoMatchingEndedSessionsDespiteOtherUserAndOwnActiveSession()
+      throws Exception {
+    // given
+    clock.set(Instant.parse("2026-12-02T01:00:00Z"));
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String activeSessionIdA = startSession(accountA, 25, 5, 2, null);
+    drainOutbox();
+
+    long todoIdB = createTodo(accountB.userId(), "B의 비공개 완료 할 일");
+    String endedIdB1 =
+        saveEndedSessionFixture(
+            accountB.userId(),
+            todoIdB,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 12, 2, 0, 0, 0),
+            LocalDateTime.of(2026, 12, 2, 0, 25, 0),
+            1500);
+    insertReflection(endedIdB1, 5, "B 회고");
+    String endedIdB2 =
+        saveEndedSessionFixture(
+            accountB.userId(),
+            null,
+            FocusSessionStatus.STOPPED,
+            LocalDateTime.of(2026, 12, 2, 2, 0, 0),
+            LocalDateTime.of(2026, 12, 2, 2, 10, 0),
+            600);
+    String endedIdB3 =
+        saveEndedSessionFixture(
+            accountB.userId(),
+            null,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 12, 2, 4, 0, 0),
+            LocalDateTime.of(2026, 12, 2, 4, 25, 0),
+            1500);
+
+    Map<String, Object> activeBeforeA = fetchSessionRow(activeSessionIdA);
+    Map<Object, Object> redisBeforeA =
+        redisTemplate.opsForHash().entries(hashKey(activeSessionIdA));
+    Map<String, Object> controlBeforeB1 = fetchSessionRow(endedIdB1);
+
+    // when
+    List<String> periods = List.of("DAY", "WEEK", "MONTH");
+    for (String period : periods) {
+      for (int page = 0; page <= 1; page++) {
+        MvcResult result =
+            mockMvc
+                .perform(
+                    get(SESSION_LIST_PATH)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                        .param("period", period)
+                        .param("date", "2026-12-02")
+                        .param("page", Integer.toString(page))
+                        .param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.page").value(page))
+                .andExpect(jsonPath("$.data.size").value(2))
+                .andExpect(jsonPath("$.data.totalElements").value(0))
+                .andExpect(jsonPath("$.data.session.length()").value(0))
+                .andReturn();
+        assertThat(result.getResponse().getContentAsString())
+            .doesNotContain(endedIdB1)
+            .doesNotContain(endedIdB2)
+            .doesNotContain(endedIdB3)
+            .doesNotContain(activeSessionIdA)
+            .doesNotContain("B의 비공개 완료 할 일");
+      }
+    }
+
+    // then
+    assertThat(fetchSessionRow(activeSessionIdA)).isEqualTo(activeBeforeA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(activeSessionIdA)))
+        .isEqualTo(redisBeforeA);
+    assertThat(fetchSessionRow(endedIdB1)).isEqualTo(controlBeforeB1);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-24-2: 회고 없는 본인 종료 세션 1건은 전 기간·페이지에서 누락 없이 본인 것만 반환하고 타 사용자 종료 세션과 본인 활성 세션은 제외한다")
+  void isolatesOwnSingleEndedSessionWithoutReflectionAcrossAllPagesFromOtherUserSessions()
+      throws Exception {
+    // given
+    clock.set(Instant.parse("2026-12-02T01:00:00Z"));
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String activeSessionIdA = startSession(accountA, 25, 5, 2, null);
+    clock.set(Instant.parse("2026-12-02T01:00:10Z"));
+    updateSessionStatus(accountA, activeSessionIdA, "PAUSE");
+    drainOutbox();
+
+    String endedIdA =
+        saveEndedSessionFixture(
+            accountA.userId(),
+            null,
+            FocusSessionStatus.STOPPED,
+            LocalDateTime.of(2026, 12, 2, 0, 10, 0),
+            LocalDateTime.of(2026, 12, 2, 0, 20, 0),
+            600);
+    String endedIdB1 =
+        saveEndedSessionFixture(
+            accountB.userId(),
+            null,
+            FocusSessionStatus.COMPLETED,
+            LocalDateTime.of(2026, 12, 2, 0, 30, 0),
+            LocalDateTime.of(2026, 12, 2, 0, 55, 0),
+            1500);
+    String endedIdB2 =
+        saveEndedSessionFixture(
+            accountB.userId(),
+            null,
+            FocusSessionStatus.STOPPED,
+            LocalDateTime.of(2026, 12, 2, 2, 0, 0),
+            LocalDateTime.of(2026, 12, 2, 2, 15, 0),
+            900);
+
+    Map<String, Object> activeBeforeA = fetchSessionRow(activeSessionIdA);
+    Map<Object, Object> redisBeforeA =
+        redisTemplate.opsForHash().entries(hashKey(activeSessionIdA));
+    Map<String, Object> controlBeforeB1 = fetchSessionRow(endedIdB1);
+
+    // when
+    List<String> periods = List.of("DAY", "WEEK", "MONTH");
+    for (String period : periods) {
+      MvcResult page0Result =
+          mockMvc
+              .perform(
+                  get(SESSION_LIST_PATH)
+                      .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                      .param("period", period)
+                      .param("date", "2026-12-02")
+                      .param("page", "0")
+                      .param("size", "1"))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.success").value(true))
+              .andExpect(jsonPath("$.data.page").value(0))
+              .andExpect(jsonPath("$.data.size").value(1))
+              .andExpect(jsonPath("$.data.totalElements").value(1))
+              .andExpect(jsonPath("$.data.session.length()").value(1))
+              .andExpect(jsonPath("$.data.session[0].sessionId").value(endedIdA))
+              .andExpect(jsonPath("$.data.session[0].status").value("STOPPED"))
+              .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(10))
+              .andReturn();
+      JsonNode item =
+          objectMapper
+              .readTree(page0Result.getResponse().getContentAsString())
+              .path("data")
+              .path("session")
+              .get(0);
+      assertThat(item.path("recordId").isNull()).isTrue();
+      assertThat(item.path("reflection").isNull()).isTrue();
+      assertThat(page0Result.getResponse().getContentAsString())
+          .doesNotContain(endedIdB1)
+          .doesNotContain(endedIdB2)
+          .doesNotContain(activeSessionIdA);
+
+      MvcResult page1Result =
+          mockMvc
+              .perform(
+                  get(SESSION_LIST_PATH)
+                      .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                      .param("period", period)
+                      .param("date", "2026-12-02")
+                      .param("page", "1")
+                      .param("size", "1"))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.success").value(true))
+              .andExpect(jsonPath("$.data.page").value(1))
+              .andExpect(jsonPath("$.data.size").value(1))
+              .andExpect(jsonPath("$.data.totalElements").value(1))
+              .andExpect(jsonPath("$.data.session.length()").value(0))
+              .andReturn();
+      assertThat(page1Result.getResponse().getContentAsString())
+          .doesNotContain(endedIdB1)
+          .doesNotContain(endedIdB2)
+          .doesNotContain(activeSessionIdA);
+    }
+
+    // then
+    assertThat(fetchSessionRow(activeSessionIdA)).isEqualTo(activeBeforeA);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(activeSessionIdA)))
+        .isEqualTo(redisBeforeA);
+    assertThat(fetchSessionRow(endedIdB1)).isEqualTo(controlBeforeB1);
+  }
+
   private String saveEndedSessionFixture(
       String userId,
       Long todoId,
