@@ -1,6 +1,11 @@
 package com.tomo.qa.focus;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -21,8 +26,10 @@ import com.tomo.focus.repository.FocusSessionRepository;
 import com.tomo.focus.service.FocusSessionOutboxClaimService;
 import com.tomo.focus.service.FocusSessionOutboxClaimService.FocusSessionOutboxClaim;
 import com.tomo.focus.service.FocusSessionOutboxDeliveryService;
+import com.tomo.focus.service.FocusSessionOutboxRetryService;
 import com.tomo.focus.service.FocusSessionOutboxScheduler;
 import com.tomo.focus.service.FocusSessionRecoveryScheduler;
+import com.tomo.integration.redis.FocusSessionRedisClient;
 import com.tomo.notification.service.NotificationScheduler;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
@@ -63,15 +70,18 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -127,6 +137,8 @@ class FocusTimerQaIntegrationTest {
   @Autowired private FocusIntervalRepository focusIntervalRepository;
   @Autowired private FocusSessionOutboxClaimService claimService;
   @Autowired private FocusSessionOutboxDeliveryService deliveryService;
+  @Autowired private FocusSessionOutboxRetryService retryService;
+  @MockitoSpyBean private FocusSessionRedisClient redisClient;
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private StringRedisTemplate redisTemplate;
@@ -147,6 +159,7 @@ class FocusTimerQaIntegrationTest {
 
   @AfterEach
   void cleanup() {
+    reset(redisClient);
     for (String userId : createdUserIds) {
       List<String> sessionIds =
           jdbcTemplate.queryForList(
@@ -4245,6 +4258,209 @@ class FocusTimerQaIntegrationTest {
 
     // then
     assertThat(expiredOffsetsMillis).hasSize(3);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-09: Redis 장애 주입 상태에서 PAUSE 요청은 200·원자 커밋을 유지하고 5·10·20초 지수 백오프 재시도 후 Redis 복구 시 최종 동기화한다")
+  void commitsPauseAtomicallyAndRetriesOutboxWithExponentialBackoffThenSyncsAfterRedisRecovery()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    doThrow(new RedisConnectionFailureException("simulated redis failure"))
+        .when(redisClient)
+        .syncSession(eq(sessionIdA), any(), anyLong(), any());
+
+    Instant pauseAt = BASE_NOW.plusSeconds(30);
+    clock.set(pauseAt);
+
+    // when
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.success").value(true))
+        .andExpect(jsonPath("$.data.status").value("PAUSED"));
+
+    Map<String, Object> sessionAfterPause = fetchSessionRow(sessionIdA);
+    Map<String, Object> outboxInitial = fetchOutboxDetailRow(sessionIdA, 2L);
+
+    List<FocusSessionOutboxClaim> firstClaims = claimService.claimBatch();
+    assertThat(firstClaims).hasSize(1);
+    Map<String, Object> claimedRow = fetchOutboxDetailRow(sessionIdA, 2L);
+    assertThat(claimedRow.get("status")).isEqualTo("PROCESSING");
+    assertThat(toEpochMillis(claimedRow.get("lease_until")))
+        .isEqualTo(pauseAt.plusSeconds(30).toEpochMilli());
+    try {
+      deliveryService.deliver(firstClaims.get(0));
+    } catch (RuntimeException exception) {
+      retryService.recordFailure(firstClaims.get(0), exception.getClass().getSimpleName());
+    }
+
+    Map<String, Object> afterFail1 = fetchOutboxDetailRow(sessionIdA, 2L);
+    clock.set(pauseAt.plusSeconds(4));
+    assertThat(claimService.claimBatch()).isEmpty();
+
+    Instant attempt2At = pauseAt.plusSeconds(5);
+    clock.set(attempt2At);
+    runOutboxWorkerOnce();
+    Map<String, Object> afterFail2 = fetchOutboxDetailRow(sessionIdA, 2L);
+
+    Instant attempt3At = attempt2At.plusSeconds(10);
+    clock.set(attempt3At);
+    runOutboxWorkerOnce();
+    Map<String, Object> afterFail3 = fetchOutboxDetailRow(sessionIdA, 2L);
+
+    reset(redisClient);
+    Instant recoveryAt = attempt3At.plusSeconds(20);
+    clock.set(recoveryAt);
+    runOutboxWorkerOnce();
+
+    // then
+    assertThat(sessionAfterPause.get("status")).isEqualTo("PAUSED");
+    assertThat(toEpochMillis(sessionAfterPause.get("last_seen_at")))
+        .isEqualTo(pauseAt.toEpochMilli());
+    assertThat(((Number) sessionAfterPause.get("event_version")).longValue()).isEqualTo(2L);
+
+    assertThat(outboxInitial.get("status")).isEqualTo("PENDING");
+    assertThat(((Number) outboxInitial.get("retry_count")).intValue()).isEqualTo(0);
+
+    assertThat(afterFail1.get("status")).isEqualTo("PENDING");
+    assertThat(((Number) afterFail1.get("retry_count")).intValue()).isEqualTo(1);
+    assertThat(toEpochMillis(afterFail1.get("next_retry_at")))
+        .isEqualTo(pauseAt.plusSeconds(5).toEpochMilli());
+
+    assertThat(afterFail2.get("status")).isEqualTo("PENDING");
+    assertThat(((Number) afterFail2.get("retry_count")).intValue()).isEqualTo(2);
+    assertThat(toEpochMillis(afterFail2.get("next_retry_at")))
+        .isEqualTo(attempt2At.plusSeconds(10).toEpochMilli());
+
+    assertThat(afterFail3.get("status")).isEqualTo("PENDING");
+    assertThat(((Number) afterFail3.get("retry_count")).intValue()).isEqualTo(3);
+    assertThat(toEpochMillis(afterFail3.get("next_retry_at")))
+        .isEqualTo(attempt3At.plusSeconds(20).toEpochMilli());
+
+    Map<String, Object> completedOutbox = fetchOutboxDetailRow(sessionIdA, 2L);
+    assertThat(completedOutbox.get("status")).isEqualTo("COMPLETED");
+    assertThat(completedOutbox.get("processed_at")).isNotNull();
+    assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionAfterPause);
+    Map<Object, Object> redisAfterRecovery =
+        redisTemplate.opsForHash().entries(hashKey(sessionIdA));
+    assertThat(redisAfterRecovery.get("last_seen_at"))
+        .isEqualTo(Long.toString(pauseAt.toEpochMilli()));
+    assertThat(redisAfterRecovery.get("recovery_deadline_at"))
+        .isEqualTo(Long.toString(pauseAt.toEpochMilli() + 300_000L));
+    assertThat(redisAfterRecovery.get("event_version")).isEqualTo("2");
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  @Test
+  @DisplayName(
+      "BE-EDGE-09: Redis 전달이 6회 연속 실패하면 5·10·20·40·80초 백오프 후 retry_count=6 FAILED로 전환되고 세션 종료 후에도 부활시키지 않는다")
+  void transitionsOutboxToFailedAfterSixConsecutiveRedisFailuresAndDoesNotResurrectEndedSession()
+      throws Exception {
+    // given
+    clock.set(BASE_NOW);
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    String sessionIdA = startSession(accountA, 25, 5, 2, null);
+    String controlSessionIdB = startSession(accountB, 25, 5, 2, null);
+    drainOutbox();
+
+    Map<String, Object> controlBeforeB = fetchSessionRow(controlSessionIdB);
+    Map<Object, Object> controlRedisBeforeB =
+        redisTemplate.opsForHash().entries(hashKey(controlSessionIdB));
+
+    doThrow(new RedisConnectionFailureException("persistent redis failure"))
+        .when(redisClient)
+        .syncSession(eq(sessionIdA), any(), anyLong(), any());
+
+    Instant currentTime = BASE_NOW.plusSeconds(30);
+    clock.set(currentTime);
+    mockMvc
+        .perform(
+            patch(STATUS_PATH, sessionIdA)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("action", "PAUSE"))))
+        .andExpect(status().isOk());
+
+    // when
+    long[] expectedDelaysSeconds = {5L, 10L, 20L, 40L, 80L};
+    for (int attempt = 1; attempt <= 6; attempt++) {
+      clock.set(currentTime);
+      runOutboxWorkerOnce();
+      Map<String, Object> row = fetchOutboxDetailRow(sessionIdA, 2L);
+      assertThat(((Number) row.get("retry_count")).intValue()).isEqualTo(attempt);
+      if (attempt < 6) {
+        long delay = expectedDelaysSeconds[attempt - 1];
+        assertThat(row.get("status")).isEqualTo("PENDING");
+        assertThat(toEpochMillis(row.get("next_retry_at")))
+            .isEqualTo(currentTime.plusSeconds(delay).toEpochMilli());
+        currentTime = currentTime.plusSeconds(delay);
+      } else {
+        assertThat(row.get("status")).isEqualTo("FAILED");
+        assertThat(row.get("last_error")).isEqualTo("RedisConnectionFailureException");
+      }
+    }
+
+    clock.set(currentTime.plusSeconds(120));
+    assertThat(claimService.claimBatch()).isEmpty();
+
+    reset(redisClient);
+    clock.set(BASE_NOW.plusSeconds(200));
+    updateSessionStatus(accountA, sessionIdA, "STOP");
+    drainOutbox();
+
+    // then
+    Scheduled scheduled =
+        FocusSessionOutboxScheduler.class
+            .getDeclaredMethod("processOutbox")
+            .getAnnotation(Scheduled.class);
+    assertThat(scheduled).isNotNull();
+    assertThat(scheduled.fixedDelay()).isEqualTo(5000L);
+    assertThat(fetchSessionRow(sessionIdA).get("status")).isEqualTo("STOPPED");
+    assertThat(fetchOutboxDetailRow(sessionIdA, 2L).get("status")).isEqualTo("FAILED");
+    assertThat(fetchOutboxDetailRow(sessionIdA, 3L).get("status")).isEqualTo("COMPLETED");
+    assertThat(redisTemplate.hasKey(hashKey(sessionIdA))).isFalse();
+    assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlBeforeB);
+    assertThat(redisTemplate.opsForHash().entries(hashKey(controlSessionIdB)))
+        .isEqualTo(controlRedisBeforeB);
+  }
+
+  private void runOutboxWorkerOnce() {
+    List<FocusSessionOutboxClaim> claims = claimService.claimBatch();
+    for (FocusSessionOutboxClaim claim : claims) {
+      try {
+        deliveryService.deliver(claim);
+      } catch (RuntimeException exception) {
+        retryService.recordFailure(claim, exception.getClass().getSimpleName());
+      }
+    }
+  }
+
+  private Map<String, Object> fetchOutboxDetailRow(String sessionId, long eventVersion) {
+    return jdbcTemplate.queryForMap(
+        "SELECT outbox_id, session_id, event_type, event_version, payload, status, "
+            + "retry_count, next_retry_at, claim_token, lease_until, processed_at, last_error "
+            + "FROM focus_session_outbox WHERE session_id = ? AND event_version = ?",
+        sessionId,
+        eventVersion);
   }
 
   private PreparedSessionFixture prepareLongBreakRestingFixture() throws Exception {
