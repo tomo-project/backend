@@ -250,7 +250,7 @@ public interface TodoApiDocs {
           - `sort`를 전달하지 않으면 생성일시 최신순(`created_at DESC`)으로 정렬하고 생성일시가 같으면 우선순위가 높은 순으로 정렬합니다.
 
           ### 응답 및 프론트 연동
-          - HTTP 200 응답의 `data`에 `todo` 배열과 현재 페이지 번호(`page`), 페이지 크기(`size`), 전체 결과 수(`totalElements`)가 포함됩니다.
+          - HTTP 200 응답의 `data`에 `todo` 배열(`todoId`, `title`, `name`, `priority`, `dueDate`, `estimatedMinutes`, `completed`, `reminderAt`)과 현재 페이지 번호(`page`), 페이지 크기(`size`), 전체 결과 수(`totalElements`)가 포함됩니다.
           - 조건에 해당하는 To-do가 없는 경우 빈 배열(`"todo": []`)과 `totalElements: 0`을 반환합니다.
 
           ### 오류 코드
@@ -281,6 +281,7 @@ public interface TodoApiDocs {
                                     "name": "전공",
                                     "priority": "HIGH",
                                     "dueDate": "2026-10-06",
+                                    "estimatedMinutes": 60,
                                     "completed": false,
                                     "reminderAt": "2026-10-06T09:00:00Z"
                                   }

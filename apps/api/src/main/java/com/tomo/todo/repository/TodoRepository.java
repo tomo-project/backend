@@ -315,4 +315,18 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
       @Param("afterAt") LocalDateTime afterAt,
       @Param("afterId") Long afterId,
       Pageable pageable);
+
+  /**
+   * 사용자 소유의 삭제되지 않은 To-do 개수를 카테고리 이름별로 집계한다.
+   *
+   * @param userId 소유자 식별자
+   * @return 카테고리 이름별 미삭제 To-do 개수 목록
+   */
+  @Query(
+      "select t.categoryName as categoryName, count(t) as todoCount "
+          + "from Todo t "
+          + "where t.userId = :userId and t.deletedAt is null "
+          + "and t.categoryName <> '' "
+          + "group by t.categoryName")
+  List<TodoCategoryCountProjection> countActiveTodosByCategoryName(@Param("userId") String userId);
 }

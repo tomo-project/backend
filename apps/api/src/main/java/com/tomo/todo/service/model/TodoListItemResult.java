@@ -14,6 +14,7 @@ import java.time.ZoneOffset;
  * @param category 공부 카테고리
  * @param priority 우선순위
  * @param dueDate 마감일
+ * @param estimatedMinutes 예상 학습시간(분)
  * @param completed 완료 여부
  * @param reminderAt 알림 시각(UTC)
  */
@@ -23,6 +24,7 @@ public record TodoListItemResult(
     String category,
     TodoPriority priority,
     LocalDate dueDate,
+    int estimatedMinutes,
     boolean completed,
     OffsetDateTime reminderAt) {
 
@@ -41,6 +43,7 @@ public record TodoListItemResult(
         todo.getCategoryName(),
         todo.getPriority(),
         todo.getDueDate(),
+        todo.getEstimatedMinutes(),
         todo.getCompletedAt() != null,
         utcReminderAt);
   }

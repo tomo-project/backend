@@ -279,7 +279,8 @@ class CategoryControllerTest {
     when(categoryFacade.getCategories(USER_ID))
         .thenReturn(
             new CategoryListResult(
-                List.of(new CategoryItemResult(1L, "전공"), new CategoryItemResult(2L, "교양"))));
+                List.of(
+                    new CategoryItemResult(1L, "전공", 4L), new CategoryItemResult(2L, "교양", 0L))));
 
     // when
     ResultActions result =
@@ -291,8 +292,10 @@ class CategoryControllerTest {
         .andExpect(jsonPath("$.success").value(true))
         .andExpect(jsonPath("$.data.category[0].categoryId").value(1))
         .andExpect(jsonPath("$.data.category[0].name").value("전공"))
+        .andExpect(jsonPath("$.data.category[0].todoCount").value(4))
         .andExpect(jsonPath("$.data.category[1].categoryId").value(2))
         .andExpect(jsonPath("$.data.category[1].name").value("교양"))
+        .andExpect(jsonPath("$.data.category[1].todoCount").value(0))
         .andExpect(jsonPath("$.meta.requestId").exists())
         .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
 

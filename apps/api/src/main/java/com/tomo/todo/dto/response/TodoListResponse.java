@@ -59,6 +59,7 @@ public record TodoListResponse(
    * @param name 공부 카테고리 이름
    * @param priority 우선순위
    * @param dueDate 마감일
+   * @param estimatedMinutes 예상 학습시간(분)
    * @param completed 완료 여부
    * @param reminderAt 알림 시각
    */
@@ -84,6 +85,11 @@ public record TodoListResponse(
               example = "2026-10-06",
               requiredMode = Schema.RequiredMode.REQUIRED)
           LocalDate dueDate,
+      @Schema(
+              description = "예상 학습시간(분)",
+              example = "60",
+              requiredMode = Schema.RequiredMode.REQUIRED)
+          int estimatedMinutes,
       @Schema(description = "완료 여부", example = "false", requiredMode = Schema.RequiredMode.REQUIRED)
           boolean completed,
       @Schema(
@@ -106,6 +112,7 @@ public record TodoListResponse(
           item.category(),
           item.priority(),
           item.dueDate(),
+          item.estimatedMinutes(),
           item.completed(),
           item.reminderAt());
     }

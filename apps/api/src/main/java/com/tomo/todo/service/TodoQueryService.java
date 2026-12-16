@@ -1,9 +1,11 @@
 package com.tomo.todo.service;
 
+import com.tomo.category.service.CategoryTodoCountPort;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.exception.TodoErrorCode;
+import com.tomo.todo.repository.TodoCategoryCountProjection;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
@@ -33,7 +35,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** To-do를 조회한다. */
 @Service
-public class TodoQueryService implements TodoFocusQueryService, TodoReminderQueryService {
+public class TodoQueryService
+    implements TodoFocusQueryService, TodoReminderQueryService, CategoryTodoCountPort {
   private static final Logger LOG = LoggerFactory.getLogger(TodoQueryService.class);
 
   /** 기본 페이지 번호. */
@@ -96,6 +99,27 @@ public class TodoQueryService implements TodoFocusQueryService, TodoReminderQuer
       titleById.put(todo.getId(), todo.getTitle());
     }
     return Collections.unmodifiableMap(titleById);
+  }
+
+  /**
+   * 사용자 소유의 삭제되지 않은 To-do 개수를 카테고리 이름별로 집계해 반환한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @return 카테고리 이름별 미삭제 To-do 개수 불변 맵
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public Map<String, Long> countActiveTodosByCategoryName(String userId) {
+    if (userId == null || userId.isBlank()) {
+      return Map.of();
+    }
+    List<TodoCategoryCountProjection> counts =
+        todoRepository.countActiveTodosByCategoryName(userId);
+    Map<String, Long> countByCategoryName = new HashMap<>();
+    for (TodoCategoryCountProjection projection : counts) {
+      countByCategoryName.put(projection.getCategoryName(), projection.getTodoCount());
+    }
+    return Collections.unmodifiableMap(countByCategoryName);
   }
 
   /**

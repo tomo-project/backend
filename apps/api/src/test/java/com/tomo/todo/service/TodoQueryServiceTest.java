@@ -11,6 +11,7 @@ import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.todo.entity.Todo;
 import com.tomo.todo.entity.TodoPriority;
 import com.tomo.todo.exception.TodoErrorCode;
+import com.tomo.todo.repository.TodoCategoryCountProjection;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
@@ -380,6 +381,42 @@ class TodoQueryServiceTest {
 
     // then
     assertThat(titles).isEmpty();
+    verifyNoInteractions(todoRepository);
+  }
+
+  @Test
+  @DisplayName("카테고리별 미삭제 To-do 개수 집계는 카테고리 이름을 키로 한 개수 맵을 반환한다")
+  void countsActiveTodosByCategoryName() {
+    // given
+    TodoCategoryCountProjection majorCount =
+        new TodoCategoryCountProjection() {
+          @Override
+          public String getCategoryName() {
+            return "전공";
+          }
+
+          @Override
+          public long getTodoCount() {
+            return 4L;
+          }
+        };
+    when(todoRepository.countActiveTodosByCategoryName(USER_ID)).thenReturn(List.of(majorCount));
+
+    // when
+    Map<String, Long> result = service.countActiveTodosByCategoryName(USER_ID);
+
+    // then
+    assertThat(result).containsExactlyEntriesOf(Map.of("전공", 4L));
+  }
+
+  @Test
+  @DisplayName("카테고리별 미삭제 To-do 개수 집계에서 사용자 ID가 비어 있으면 저장소 조회 없이 빈 맵을 반환한다")
+  void returnsEmptyMapWhenUserIdIsBlankForCategoryCounts() {
+    // when
+    Map<String, Long> result = service.countActiveTodosByCategoryName(" ");
+
+    // then
+    assertThat(result).isEmpty();
     verifyNoInteractions(todoRepository);
   }
 }

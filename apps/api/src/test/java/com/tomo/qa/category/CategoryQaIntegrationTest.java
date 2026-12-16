@@ -1547,6 +1547,76 @@ class CategoryQaIntegrationTest {
     assertThat(todoNameB).isEqualTo("전공");
   }
 
+  @Test
+  @DisplayName(
+      "카테고리 목록 조회는 본인 소유 미삭제 To-do 개수(todoCount)를 카테고리별로 정확히 반환하며 삭제된 To-do와 타 사용자 To-do는 제외한다")
+  void returnsTodoCountPerCategoryExcludingSoftDeletedAndOtherUsers() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    TestAccount accountB = createActiveAccount();
+    LocalDate dueDate = LocalDate.of(2026, 10, 13);
+
+    createCategory(accountA, "전공");
+    createCategory(accountA, "교양");
+    createCategory(accountB, "전공");
+
+    createTodo(accountA, "미완료 전공 To-do 1", "전공", dueDate);
+    createTodo(accountA, "미완료 전공 To-do 2", "전공", dueDate);
+    createTodo(accountA, "완료 전공 To-do", "전공", dueDate);
+    createTodo(accountA, "삭제될 전공 To-do", "전공", dueDate);
+    createTodo(accountB, "B 전공 To-do 1", "전공", dueDate);
+    createTodo(accountB, "B 전공 To-do 2", "전공", dueDate);
+
+    Long completedTodoIdA = findTodoIdByTitle(accountA.userId(), "완료 전공 To-do");
+    Long deletedTodoIdA = findTodoIdByTitle(accountA.userId(), "삭제될 전공 To-do");
+    mockMvc
+        .perform(
+            patch(TODO_PATH + "/{todoId}/completion", completedTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("isCompleted", true))))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            delete(TODO_PATH + "/{todoId}", deletedTodoIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk());
+
+    // when & then
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(2))
+        .andExpect(jsonPath("$.data.category[0].name").value("전공"))
+        .andExpect(jsonPath("$.data.category[0].todoCount").value(3))
+        .andExpect(jsonPath("$.data.category[1].name").value("교양"))
+        .andExpect(jsonPath("$.data.category[1].todoCount").value(0));
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category.length()").value(1))
+        .andExpect(jsonPath("$.data.category[0].name").value("전공"))
+        .andExpect(jsonPath("$.data.category[0].todoCount").value(2));
+
+    Long majorCategoryIdA = findCategoryIdByName(accountA.userId(), "전공");
+    mockMvc
+        .perform(
+            patch(PATH + "/{categoryId}", majorCategoryIdA)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("name", "전공심화"))))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.category[0].name").value("전공심화"))
+        .andExpect(jsonPath("$.data.category[0].todoCount").value(3))
+        .andExpect(jsonPath("$.data.category[1].name").value("교양"))
+        .andExpect(jsonPath("$.data.category[1].todoCount").value(0));
+  }
+
   private void awaitContendingDmlInProcessList(Future<?> contender, String sqlPattern)
       throws InterruptedException {
     long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);

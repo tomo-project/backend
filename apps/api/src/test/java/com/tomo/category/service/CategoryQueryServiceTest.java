@@ -9,6 +9,7 @@ import com.tomo.category.repository.CategoryRepository;
 import com.tomo.category.service.model.CategoryItemResult;
 import com.tomo.category.service.model.CategoryListResult;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -21,28 +22,48 @@ class CategoryQueryServiceTest {
   private static final String USER_ID = "user-id";
 
   @Mock private CategoryRepository categoryRepository;
+  @Mock private CategoryTodoCountPort categoryTodoCountPort;
 
   private CategoryQueryService service;
 
   @BeforeEach
   void setUp() {
-    service = new CategoryQueryService(categoryRepository);
+    service = new CategoryQueryService(categoryRepository, categoryTodoCountPort);
   }
 
   @Test
-  @DisplayName("사용자의 카테고리 목록을 ID 오름차순으로 조회해 반환한다")
+  @DisplayName("사용자의 카테고리 목록을 ID 오름차순으로 조회하고 카테고리별 미삭제 To-do 개수를 결합해 반환한다")
   void returnsUserCategories() {
     // given
     List<CategoryItemResult> items =
         List.of(new CategoryItemResult(1L, "전공"), new CategoryItemResult(2L, "교양"));
     when(categoryRepository.findAllItemsByUserIdOrderByIdAsc(USER_ID)).thenReturn(items);
+    when(categoryTodoCountPort.countActiveTodosByCategoryName(USER_ID))
+        .thenReturn(Map.of("전공", 4L));
 
     // when
     CategoryListResult result = service.getCategories(USER_ID);
 
     // then
-    assertThat(result.categories()).containsExactlyElementsOf(items);
+    assertThat(result.categories())
+        .containsExactly(
+            new CategoryItemResult(1L, "전공", 4L), new CategoryItemResult(2L, "교양", 0L));
     verify(categoryRepository).findAllItemsByUserIdOrderByIdAsc(USER_ID);
+    verify(categoryTodoCountPort).countActiveTodosByCategoryName(USER_ID);
+  }
+
+  @Test
+  @DisplayName("등록된 카테고리가 없으면 To-do 개수 집계를 호출하지 않고 빈 목록을 반환한다")
+  void skipsTodoCountQueryWhenCategoryListIsEmpty() {
+    // given
+    when(categoryRepository.findAllItemsByUserIdOrderByIdAsc(USER_ID)).thenReturn(List.of());
+
+    // when
+    CategoryListResult result = service.getCategories(USER_ID);
+
+    // then
+    assertThat(result.categories()).isEmpty();
+    verifyNoInteractions(categoryTodoCountPort);
   }
 
   @Test

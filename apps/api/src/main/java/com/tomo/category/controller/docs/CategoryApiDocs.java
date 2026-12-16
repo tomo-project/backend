@@ -268,8 +268,8 @@ public interface CategoryApiDocs {
           - 카테고리 목록은 `categoryId` 오름차순(등록 순)으로 정렬되어 반환됩니다.
 
           ### 응답 및 프론트 연동
-          - HTTP 200 응답의 `data.category` 배열에 각 카테고리의 `categoryId`(카테고리 ID)와 `name`(공부 카테고리 이름)이 포함됩니다.
-          - 등록된 카테고리가 없는 경우 빈 배열(`"category": []`)을 반환합니다.
+          - HTTP 200 응답의 `data.category` 배열에 각 카테고리의 `categoryId`(카테고리 ID), `name`(공부 카테고리 이름)과 `todoCount`(해당 카테고리에 속한 본인 소유의 삭제되지 않은 To-do 개수)가 포함됩니다.
+          - 등록된 카테고리가 없는 경우 빈 배열(`"category": []`)을 반환하며, 연결된 미삭제 To-do가 없는 카테고리의 `todoCount`는 `0`으로 반환됩니다.
           - 조회된 `categoryId`는 카테고리 수정·삭제 요청의 경로 변수로 사용하고, `name`은 To-do 생성·수정 시 `name` 필드 값으로 사용합니다.
 
           ### 오류 코드
@@ -296,7 +296,8 @@ public interface CategoryApiDocs {
                                 "category": [
                                   {
                                     "categoryId": 1,
-                                    "name": "전공"
+                                    "name": "전공",
+                                    "todoCount": 4
                                   }
                                 ]
                               },

@@ -351,6 +351,7 @@ class TodoControllerTest {
                         "전공",
                         TodoPriority.HIGH,
                         LocalDate.of(2026, 10, 6),
+                        60,
                         false,
                         OffsetDateTime.of(2026, 10, 6, 9, 0, 0, 0, ZoneOffset.UTC))),
                 0,
@@ -378,6 +379,7 @@ class TodoControllerTest {
         .andExpect(jsonPath("$.data.todo[0].name").value("전공"))
         .andExpect(jsonPath("$.data.todo[0].priority").value("HIGH"))
         .andExpect(jsonPath("$.data.todo[0].dueDate").value("2026-10-06"))
+        .andExpect(jsonPath("$.data.todo[0].estimatedMinutes").value(60))
         .andExpect(jsonPath("$.data.todo[0].completed").value(false))
         .andExpect(jsonPath("$.data.todo[0].reminderAt").value("2026-10-06T09:00:00Z"))
         .andExpect(jsonPath("$.data.page").value(0))

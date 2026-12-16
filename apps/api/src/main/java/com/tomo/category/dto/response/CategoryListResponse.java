@@ -41,13 +41,19 @@ public record CategoryListResponse(
    *
    * @param categoryId 카테고리 ID
    * @param name 공부 카테고리 이름
+   * @param todoCount 해당 카테고리에 속한 미삭제 To-do 개수
    */
   @Schema(description = "카테고리 객체")
   public record CategoryItemResponse(
       @Schema(description = "카테고리 ID", example = "1", requiredMode = Schema.RequiredMode.REQUIRED)
           Long categoryId,
       @Schema(description = "카테고리 이름", example = "전공", requiredMode = Schema.RequiredMode.REQUIRED)
-          String name) {
+          String name,
+      @Schema(
+              description = "해당 카테고리에 속한 미삭제 To-do 개수",
+              example = "4",
+              requiredMode = Schema.RequiredMode.REQUIRED)
+          long todoCount) {
 
     /**
      * 단건 조회 결과를 응답 객체로 변환한다.
@@ -56,7 +62,7 @@ public record CategoryListResponse(
      * @return 단건 응답 객체
      */
     public static CategoryItemResponse from(CategoryItemResult item) {
-      return new CategoryItemResponse(item.categoryId(), item.name());
+      return new CategoryItemResponse(item.categoryId(), item.name(), item.todoCount());
     }
   }
 }

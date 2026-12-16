@@ -3937,6 +3937,35 @@ class TodoQaIntegrationTest {
     return sessionId;
   }
 
+  @Test
+  @DisplayName("To-do 목록 조회 응답의 각 항목에 예상 학습시간(estimatedMinutes)이 포함되어 반환된다")
+  void returnsEstimatedMinutesInTodoListResponse() throws Exception {
+    // given
+    TestAccount accountA = createActiveAccount();
+    createCategory(accountA, "전공");
+    LocalDate todayKst = LocalDate.now(clock.withZone(KST_ZONE));
+
+    long shortTodoId =
+        createTodoAndGetId(accountA, "짧은 학습", "전공", "HIGH", todayKst.toString(), 25, null);
+    long longTodoId =
+        createTodoAndGetId(accountA, "긴 학습", "전공", "MEDIUM", todayKst.toString(), 90, null);
+
+    // when & then
+    mockMvc
+        .perform(
+            get(PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken())
+                .param("date", todayKst.toString())
+                .param("status", "TODAY")
+                .param("sort", "ESTIMATED_MINUTES"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todo.length()").value(2))
+        .andExpect(jsonPath("$.data.todo[0].todoId").value(shortTodoId))
+        .andExpect(jsonPath("$.data.todo[0].estimatedMinutes").value(25))
+        .andExpect(jsonPath("$.data.todo[1].todoId").value(longTodoId))
+        .andExpect(jsonPath("$.data.todo[1].estimatedMinutes").value(90));
+  }
+
   private void updateTodoCompletion(TestAccount account, long todoId, boolean isCompleted)
       throws Exception {
     mockMvc
