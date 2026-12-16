@@ -16,6 +16,8 @@ import com.tomo.todo.service.model.TodoListStatus;
 import com.tomo.todo.service.query.TodoCalendarQuery;
 import com.tomo.todo.service.query.TodoListQuery;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.text.CollationKey;
+import java.text.Collator;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -23,6 +25,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
@@ -102,22 +105,45 @@ public class TodoQueryService
   }
 
   /**
-   * 사용자 소유의 삭제되지 않은 To-do 개수를 카테고리 이름별로 집계해 반환한다.
+   * 사용자 소유의 삭제되지 않은 To-do 개수를 요청한 카테고리 이름 기준으로 집계해 반환한다.
+   *
+   * <p>MySQL {@code utf8mb4_0900_ai_ci} 콜레이션과 일치하도록 대소문자·악센트를 구분하지 않는 UCA Primary 콜레이션 키로 집계 결과를
+   * 요청한 카테고리 이름에 매핑한다.
    *
    * @param userId 인증된 사용자 ID
-   * @return 카테고리 이름별 미삭제 To-do 개수 불변 맵
+   * @param categoryNames 개수를 조회할 카테고리 이름 목록
+   * @return 요청한 카테고리 이름을 키로 하는 미삭제 To-do 개수 불변 맵
    */
   @Override
   @Transactional(readOnly = true)
-  public Map<String, Long> countActiveTodosByCategoryName(String userId) {
-    if (userId == null || userId.isBlank()) {
+  public Map<String, Long> countActiveTodosByCategoryName(
+      String userId, Collection<String> categoryNames) {
+    if (userId == null || userId.isBlank() || categoryNames == null || categoryNames.isEmpty()) {
       return Map.of();
     }
     List<TodoCategoryCountProjection> counts =
         todoRepository.countActiveTodosByCategoryName(userId);
-    Map<String, Long> countByCategoryName = new HashMap<>();
+    if (counts.isEmpty()) {
+      return Map.of();
+    }
+
+    Collator collator = Collator.getInstance(Locale.ROOT);
+    collator.setStrength(Collator.PRIMARY);
+    Map<CollationKey, Long> countByCollationKey = new HashMap<>();
     for (TodoCategoryCountProjection projection : counts) {
-      countByCategoryName.put(projection.getCategoryName(), projection.getTodoCount());
+      CollationKey key = collator.getCollationKey(projection.getCategoryName());
+      countByCollationKey.merge(key, projection.getTodoCount(), Long::sum);
+    }
+
+    Map<String, Long> countByCategoryName = new HashMap<>();
+    for (String categoryName : categoryNames) {
+      if (categoryName == null) {
+        continue;
+      }
+      Long count = countByCollationKey.get(collator.getCollationKey(categoryName));
+      if (count != null) {
+        countByCategoryName.put(categoryName, count);
+      }
     }
     return Collections.unmodifiableMap(countByCategoryName);
   }

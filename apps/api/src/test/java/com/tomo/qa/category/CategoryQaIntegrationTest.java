@@ -1558,12 +1558,14 @@ class CategoryQaIntegrationTest {
 
     createCategory(accountA, "전공");
     createCategory(accountA, "교양");
+    createCategory(accountA, "Eng");
     createCategory(accountB, "전공");
 
     createTodo(accountA, "미완료 전공 To-do 1", "전공", dueDate);
     createTodo(accountA, "미완료 전공 To-do 2", "전공", dueDate);
     createTodo(accountA, "완료 전공 To-do", "전공", dueDate);
     createTodo(accountA, "삭제될 전공 To-do", "전공", dueDate);
+    createTodo(accountA, "대소문자 다른 영어 To-do", "eng", dueDate);
     createTodo(accountB, "B 전공 To-do 1", "전공", dueDate);
     createTodo(accountB, "B 전공 To-do 2", "전공", dueDate);
 
@@ -1586,11 +1588,13 @@ class CategoryQaIntegrationTest {
     mockMvc
         .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountA.accessToken()))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.category.length()").value(2))
+        .andExpect(jsonPath("$.data.category.length()").value(3))
         .andExpect(jsonPath("$.data.category[0].name").value("전공"))
         .andExpect(jsonPath("$.data.category[0].todoCount").value(3))
         .andExpect(jsonPath("$.data.category[1].name").value("교양"))
-        .andExpect(jsonPath("$.data.category[1].todoCount").value(0));
+        .andExpect(jsonPath("$.data.category[1].todoCount").value(0))
+        .andExpect(jsonPath("$.data.category[2].name").value("Eng"))
+        .andExpect(jsonPath("$.data.category[2].todoCount").value(1));
 
     mockMvc
         .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + accountB.accessToken()))

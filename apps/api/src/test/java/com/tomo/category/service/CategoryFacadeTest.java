@@ -13,6 +13,7 @@ import com.tomo.category.service.model.CategoryListResult;
 import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.exception.BusinessException;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -27,12 +28,15 @@ class CategoryFacadeTest {
 
   @Mock private CategoryCommandService categoryCommandService;
   @Mock private CategoryQueryService categoryQueryService;
+  @Mock private CategoryTodoCountPort categoryTodoCountPort;
 
   private CategoryFacade facade;
 
   @BeforeEach
   void setUp() {
-    facade = new CategoryFacade(categoryCommandService, categoryQueryService, userId -> true);
+    facade =
+        new CategoryFacade(
+            categoryCommandService, categoryQueryService, categoryTodoCountPort, userId -> true);
   }
 
   @Test
@@ -87,18 +91,39 @@ class CategoryFacadeTest {
   }
 
   @Test
-  @DisplayName("인증된 사용자는 본인의 공부 카테고리 목록을 조회한다")
+  @DisplayName("인증된 사용자는 본인의 공부 카테고리 목록과 카테고리별 미삭제 To-do 개수를 함께 조회한다")
   void returnsCategories() {
     // given
-    CategoryListResult expected = new CategoryListResult(List.of(new CategoryItemResult(1L, "전공")));
-    when(categoryQueryService.getCategories(USER_ID)).thenReturn(expected);
+    CategoryListResult rawCategories =
+        new CategoryListResult(
+            List.of(new CategoryItemResult(1L, "전공"), new CategoryItemResult(2L, "교양")));
+    when(categoryQueryService.getCategories(USER_ID)).thenReturn(rawCategories);
+    when(categoryTodoCountPort.countActiveTodosByCategoryName(USER_ID, List.of("전공", "교양")))
+        .thenReturn(Map.of("전공", 4L));
 
     // when
     CategoryListResult result = facade.getCategories(USER_ID);
 
     // then
-    assertThat(result).isEqualTo(expected);
+    assertThat(result.categories())
+        .containsExactly(
+            new CategoryItemResult(1L, "전공", 4L), new CategoryItemResult(2L, "교양", 0L));
     verify(categoryQueryService).getCategories(USER_ID);
+    verify(categoryTodoCountPort).countActiveTodosByCategoryName(USER_ID, List.of("전공", "교양"));
+  }
+
+  @Test
+  @DisplayName("등록된 카테고리가 없으면 To-do 개수 집계를 호출하지 않고 빈 목록을 반환한다")
+  void skipsTodoCountQueryWhenCategoryListIsEmpty() {
+    // given
+    when(categoryQueryService.getCategories(USER_ID)).thenReturn(new CategoryListResult(List.of()));
+
+    // when
+    CategoryListResult result = facade.getCategories(USER_ID);
+
+    // then
+    assertThat(result.categories()).isEmpty();
+    verifyNoInteractions(categoryTodoCountPort);
   }
 
   @Test
@@ -180,7 +205,8 @@ class CategoryFacadeTest {
   void rejectsWithdrawnUserWrite() {
     // given
     CategoryFacade guarded =
-        new CategoryFacade(categoryCommandService, categoryQueryService, userId -> false);
+        new CategoryFacade(
+            categoryCommandService, categoryQueryService, categoryTodoCountPort, userId -> false);
     CreateCategoryCommand command = new CreateCategoryCommand(USER_ID, "전공");
 
     // when

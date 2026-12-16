@@ -5,7 +5,6 @@ import com.tomo.category.service.model.CategoryItemResult;
 import com.tomo.category.service.model.CategoryListResult;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
-import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -13,25 +12,21 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class CategoryQueryService implements CategoryTodoQueryService {
   private final CategoryRepository categoryRepository;
-  private final CategoryTodoCountPort categoryTodoCountPort;
 
   /**
-   * 카테고리 저장소와 카테고리별 To-do 개수 조회 포트를 주입받는다.
+   * 카테고리 저장소를 주입받는다.
    *
    * @param categoryRepository 카테고리 저장소
-   * @param categoryTodoCountPort 카테고리별 미삭제 To-do 개수 조회 포트
    */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
-      justification = "Spring이 관리하는 JPA Repository와 포트 빈을 공유 의존성으로 주입받는다.")
-  public CategoryQueryService(
-      CategoryRepository categoryRepository, CategoryTodoCountPort categoryTodoCountPort) {
+      justification = "Spring이 관리하는 JPA Repository를 공유 의존성으로 주입받는다.")
+  public CategoryQueryService(CategoryRepository categoryRepository) {
     this.categoryRepository = categoryRepository;
-    this.categoryTodoCountPort = categoryTodoCountPort;
   }
 
   /**
-   * 사용자의 공부 카테고리 목록과 각 카테고리에 속한 미삭제 To-do 개수를 조회한다.
+   * 사용자의 공부 카테고리 목록을 조회한다.
    *
    * @param userId 인증된 사용자 ID
    * @return 사용자의 공부 카테고리 목록 조회 결과
@@ -40,21 +35,7 @@ public class CategoryQueryService implements CategoryTodoQueryService {
   public CategoryListResult getCategories(String userId) {
     List<CategoryItemResult> categories =
         categoryRepository.findAllItemsByUserIdOrderByIdAsc(userId);
-    if (categories.isEmpty()) {
-      return new CategoryListResult(List.of());
-    }
-    Map<String, Long> todoCountByCategoryName =
-        categoryTodoCountPort.countActiveTodosByCategoryName(userId);
-    List<CategoryItemResult> enriched =
-        categories.stream()
-            .map(
-                item ->
-                    new CategoryItemResult(
-                        item.categoryId(),
-                        item.name(),
-                        todoCountByCategoryName.getOrDefault(item.name(), 0L)))
-            .toList();
-    return new CategoryListResult(enriched);
+    return new CategoryListResult(categories);
   }
 
   @Override

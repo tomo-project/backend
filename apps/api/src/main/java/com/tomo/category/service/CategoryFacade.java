@@ -2,11 +2,14 @@ package com.tomo.category.service;
 
 import com.tomo.category.service.command.CreateCategoryCommand;
 import com.tomo.category.service.command.UpdateCategoryCommand;
+import com.tomo.category.service.model.CategoryItemResult;
 import com.tomo.category.service.model.CategoryListResult;
 import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.auth.session.ActiveUserWriteLock;
 import com.tomo.common.exception.BusinessException;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -19,13 +22,15 @@ public class CategoryFacade {
 
   private final CategoryCommandService categoryCommandService;
   private final CategoryQueryService categoryQueryService;
+  private final CategoryTodoCountPort categoryTodoCountPort;
   private final ActiveUserWriteLock activeUserWriteLock;
 
   /**
-   * 카테고리 생성·변경·조회 서비스를 주입받는다.
+   * 카테고리 생성·변경·조회 서비스와 To-do 개수 조회 포트를 주입받는다.
    *
    * @param categoryCommandService 카테고리 생성·변경 서비스
    * @param categoryQueryService 카테고리 조회 서비스
+   * @param categoryTodoCountPort 카테고리별 미삭제 To-do 개수 조회 포트
    * @param activeUserWriteLock 탈퇴와 쓰기 요청을 직렬화하는 사용자 잠금 계약
    */
   @SuppressFBWarnings(
@@ -34,9 +39,11 @@ public class CategoryFacade {
   public CategoryFacade(
       CategoryCommandService categoryCommandService,
       CategoryQueryService categoryQueryService,
+      CategoryTodoCountPort categoryTodoCountPort,
       ActiveUserWriteLock activeUserWriteLock) {
     this.categoryCommandService = categoryCommandService;
     this.categoryQueryService = categoryQueryService;
+    this.categoryTodoCountPort = categoryTodoCountPort;
     this.activeUserWriteLock = activeUserWriteLock;
   }
 
@@ -58,7 +65,7 @@ public class CategoryFacade {
   }
 
   /**
-   * 인증된 사용자의 공부 카테고리 목록을 조회한다.
+   * 인증된 사용자의 공부 카테고리 목록과 각 카테고리에 속한 미삭제 To-do 개수를 조회한다.
    *
    * @param userId 인증된 사용자 ID
    * @return 공부 카테고리 목록 조회 결과
@@ -71,7 +78,25 @@ public class CategoryFacade {
       throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
     }
 
-    return categoryQueryService.getCategories(userId);
+    CategoryListResult categoryList = categoryQueryService.getCategories(userId);
+    List<CategoryItemResult> categories = categoryList.categories();
+    if (categories.isEmpty()) {
+      return categoryList;
+    }
+
+    List<String> categoryNames = categories.stream().map(CategoryItemResult::name).toList();
+    Map<String, Long> todoCountByCategoryName =
+        categoryTodoCountPort.countActiveTodosByCategoryName(userId, categoryNames);
+    List<CategoryItemResult> enriched =
+        categories.stream()
+            .map(
+                item ->
+                    new CategoryItemResult(
+                        item.categoryId(),
+                        item.name(),
+                        todoCountByCategoryName.getOrDefault(item.name(), 0L)))
+            .toList();
+    return new CategoryListResult(enriched);
   }
 
   /**
