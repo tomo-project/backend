@@ -274,6 +274,9 @@ class FocusTimerQaIntegrationTest {
             .andExpect(jsonPath("$.data.session.focusMinutes").value(25))
             .andExpect(jsonPath("$.data.session.breakMinutes").value(5))
             .andExpect(jsonPath("$.data.session.repeatCount").value(4))
+            .andExpect(jsonPath("$.data.session.todoId").value(todoIdA))
+            .andExpect(jsonPath("$.data.session.todoTitle").value("자료구조 2장 학습"))
+            .andExpect(jsonPath("$.data.session.categoryName").value("전공"))
             .andReturn();
 
     // then

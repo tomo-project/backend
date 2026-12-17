@@ -17,6 +17,9 @@ import java.time.OffsetDateTime;
  * @param phaseRemainingSeconds 현재 집중 또는 휴식 단계의 서버 기준 잔여 초
  * @param phaseEndsAt 현재 단계 종료 예정 시각
  * @param startedAt 세션 최초 시작 시각(UTC)
+ * @param todoId 연결된 To-do ID (미연결 시 null)
+ * @param todoTitle 연결된 To-do 제목 (미연결 시 null)
+ * @param categoryName 연결된 To-do의 공부 카테고리 이름 (미연결·카테고리 미지정 시 null)
  */
 public record ActiveFocusSessionDetails(
     String sessionId,
@@ -29,4 +32,7 @@ public record ActiveFocusSessionDetails(
     int remainingCycles,
     int phaseRemainingSeconds,
     OffsetDateTime phaseEndsAt,
-    OffsetDateTime startedAt) {}
+    OffsetDateTime startedAt,
+    Long todoId,
+    String todoTitle,
+    String categoryName) {}

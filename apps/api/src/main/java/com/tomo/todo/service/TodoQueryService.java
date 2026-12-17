@@ -10,6 +10,7 @@ import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
 import com.tomo.todo.service.model.TodoFocusAccess;
+import com.tomo.todo.service.model.TodoFocusSummary;
 import com.tomo.todo.service.model.TodoListItemResult;
 import com.tomo.todo.service.model.TodoListResult;
 import com.tomo.todo.service.model.TodoListStatus;
@@ -102,6 +103,31 @@ public class TodoQueryService
       titleById.put(todo.getId(), todo.getTitle());
     }
     return Collections.unmodifiableMap(titleById);
+  }
+
+  /**
+   * 활성 집중 세션에 표시할 To-do 제목과 카테고리 이름을 단건 조회한다.
+   *
+   * @param userId 인증된 사용자 ID
+   * @param todoId 조회할 To-do ID
+   * @return To-do 요약 정보. 대상이 없거나 입력이 비어 있으면 null
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public TodoFocusSummary findTodoFocusSummary(String userId, Long todoId) {
+    if (userId == null || userId.isBlank() || todoId == null) {
+      return null;
+    }
+    List<Todo> todos = todoRepository.findAllByUserIdAndIdIn(userId, List.of(todoId));
+    if (todos.isEmpty()) {
+      return null;
+    }
+    Todo todo = todos.get(0);
+    String categoryName =
+        todo.getCategoryName() == null || todo.getCategoryName().isBlank()
+            ? null
+            : todo.getCategoryName();
+    return new TodoFocusSummary(todo.getId(), todo.getTitle(), categoryName);
   }
 
   /**

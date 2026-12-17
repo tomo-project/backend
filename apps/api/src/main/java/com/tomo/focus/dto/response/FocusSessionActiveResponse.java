@@ -56,6 +56,9 @@ public record FocusSessionActiveResponse(
    * @param phaseRemainingSeconds 현재 집중 또는 휴식 단계의 서버 기준 잔여 초
    * @param phaseEndsAt 현재 단계 종료 예정 시각
    * @param startedAt 세션 최초 시작 시각
+   * @param todoId 연결된 To-do ID (미연결 시 null)
+   * @param todoTitle 연결된 To-do 제목 (미연결 시 null)
+   * @param categoryName 연결된 To-do의 공부 카테고리 이름 (미연결·카테고리 미지정 시 null)
    */
   @Schema(description = "활성 집중 세션 객체")
   @JsonInclude(JsonInclude.Include.ALWAYS)
@@ -113,7 +116,25 @@ public record FocusSessionActiveResponse(
               description = "세션 최초 시작 시각",
               example = "2026-10-13T10:00:00Z",
               requiredMode = Schema.RequiredMode.REQUIRED)
-          OffsetDateTime startedAt) {
+          OffsetDateTime startedAt,
+      @Schema(
+              description = "연결된 To-do ID (미연결 시 null)",
+              example = "12",
+              nullable = true,
+              requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+          Long todoId,
+      @Schema(
+              description = "연결된 To-do 제목 (미연결 시 null)",
+              example = "API 명세서 작성",
+              nullable = true,
+              requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+          String todoTitle,
+      @Schema(
+              description = "연결된 To-do의 공부 카테고리 이름 (미연결 또는 카테고리 미지정 시 null)",
+              example = "백엔드",
+              nullable = true,
+              requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+          String categoryName) {
 
     /**
      * 활성 세션 상세 결과를 응답 객체로 변환한다.
@@ -133,7 +154,10 @@ public record FocusSessionActiveResponse(
           details.remainingCycles(),
           details.phaseRemainingSeconds(),
           details.phaseEndsAt(),
-          details.startedAt());
+          details.startedAt(),
+          details.todoId(),
+          details.todoTitle(),
+          details.categoryName());
     }
   }
 }

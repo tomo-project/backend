@@ -15,6 +15,7 @@ import com.tomo.todo.repository.TodoCategoryCountProjection;
 import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.model.TodoCalendarItemResult;
 import com.tomo.todo.service.model.TodoDetailResult;
+import com.tomo.todo.service.model.TodoFocusSummary;
 import com.tomo.todo.service.model.TodoListResult;
 import com.tomo.todo.service.model.TodoListSort;
 import com.tomo.todo.service.model.TodoListStatus;
@@ -381,6 +382,59 @@ class TodoQueryServiceTest {
 
     // then
     assertThat(titles).isEmpty();
+    verifyNoInteractions(todoRepository);
+  }
+
+  @Test
+  @DisplayName("활성 집중 세션용 To-do 요약 조회는 제목과 카테고리 이름을 반환하고 빈 카테고리는 null로 정규화한다")
+  void findsTodoFocusSummaryAndNormalizesBlankCategory() {
+    // given
+    Todo todoWithCategory =
+        new Todo(
+            USER_ID,
+            "API 명세서 작성",
+            "백엔드",
+            TodoPriority.HIGH,
+            LocalDate.of(2026, 10, 13),
+            60,
+            null,
+            null,
+            LocalDateTime.of(2026, 10, 13, 0, 0, 0));
+    ReflectionTestUtils.setField(todoWithCategory, "id", 1L);
+    Todo todoWithoutCategory =
+        new Todo(
+            USER_ID,
+            "카테고리 삭제된 할 일",
+            "",
+            TodoPriority.LOW,
+            LocalDate.of(2026, 10, 13),
+            30,
+            null,
+            null,
+            LocalDateTime.of(2026, 10, 13, 0, 0, 0));
+    ReflectionTestUtils.setField(todoWithoutCategory, "id", 2L);
+    when(todoRepository.findAllByUserIdAndIdIn(USER_ID, List.of(1L)))
+        .thenReturn(List.of(todoWithCategory));
+    when(todoRepository.findAllByUserIdAndIdIn(USER_ID, List.of(2L)))
+        .thenReturn(List.of(todoWithoutCategory));
+
+    // when
+    TodoFocusSummary withCategory = service.findTodoFocusSummary(USER_ID, 1L);
+    TodoFocusSummary withoutCategory = service.findTodoFocusSummary(USER_ID, 2L);
+
+    // then
+    assertThat(withCategory).isEqualTo(new TodoFocusSummary(1L, "API 명세서 작성", "백엔드"));
+    assertThat(withoutCategory).isEqualTo(new TodoFocusSummary(2L, "카테고리 삭제된 할 일", null));
+  }
+
+  @Test
+  @DisplayName("활성 집중 세션용 To-do 요약 조회는 todoId가 null이면 저장소를 호출하지 않고 null을 반환한다")
+  void returnsNullTodoFocusSummaryWhenTodoIdNull() {
+    // when
+    TodoFocusSummary summary = service.findTodoFocusSummary(USER_ID, null);
+
+    // then
+    assertThat(summary).isNull();
     verifyNoInteractions(todoRepository);
   }
 

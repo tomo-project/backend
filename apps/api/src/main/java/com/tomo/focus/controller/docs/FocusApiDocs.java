@@ -60,6 +60,7 @@ public interface FocusApiDocs {
           - `currentCycle`은 1부터 시작해 휴식 중에도 직전 집중 회차를 유지하고, `totalCycles`는 `repeatCount`와 같으며 `remainingCycles`는 현재 회차를 포함한 미완료 회차 수입니다.
           - `AWAITING_EXTENSION`에서는 `currentCycle`=`totalCycles`=`repeatCount`, `remainingCycles`=0, `phaseRemainingSeconds`=0, `phaseEndsAt`=`null`이며 연장 집중 중에도 기본 회차 수는 변경하지 않고 `remainingCycles`=0을 유지합니다.
           - `PAUSED`에서는 잔여 초를 고정하고 `phaseEndsAt`을 `null`로 반환합니다.
+          - `todoId`, `todoTitle`, `categoryName`은 세션에 연결된 To-do 정보를 반환하며, 연결된 To-do가 없으면 모두 `null`이고 카테고리가 미지정·삭제된 경우에는 `categoryName`만 `null`입니다.
           - 날짜·시간은 ISO 8601 형식으로 반환하며 서버 저장 기준은 UTC입니다.
 
           ### 오류 코드
@@ -95,7 +96,10 @@ public interface FocusApiDocs {
                                 "remainingCycles": 4,
                                 "phaseRemainingSeconds": 900,
                                 "phaseEndsAt": "2026-10-13T10:25:00Z",
-                                "startedAt": "2026-10-13T10:00:00Z"
+                                "startedAt": "2026-10-13T10:00:00Z",
+                                "todoId": 12,
+                                "todoTitle": "API 명세서 작성",
+                                "categoryName": "백엔드"
                               },
                               "serverTime": "2026-10-13T10:10:00Z"
                             },

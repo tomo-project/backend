@@ -9,6 +9,7 @@ import com.tomo.focus.service.command.ChangeFocusSessionStatusCommand;
 import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
+import com.tomo.focus.service.model.ActiveFocusSessionDetails;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionDetailResult;
 import com.tomo.focus.service.model.FocusSessionDetailSummary;
@@ -24,6 +25,7 @@ import com.tomo.focus.service.model.FocusSessionTodoLinkResult;
 import com.tomo.focus.service.query.FocusSessionListQuery;
 import com.tomo.todo.service.TodoFocusQueryService;
 import com.tomo.todo.service.model.TodoFocusAccess;
+import com.tomo.todo.service.model.TodoFocusSummary;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
 import java.util.Map;
@@ -76,7 +78,33 @@ public class FocusFacade {
     if (userId == null || userId.isBlank()) {
       throw new BusinessException(AuthErrorCode.INVALID_ACCESS_TOKEN);
     }
-    return focusStatusCommandService.findActiveSession(userId);
+    ActiveFocusSessionResult result = focusStatusCommandService.findActiveSession(userId);
+    ActiveFocusSessionDetails details = result.session();
+    if (details == null || details.todoId() == null) {
+      return result;
+    }
+    TodoFocusSummary todoSummary =
+        todoFocusQueryService.findTodoFocusSummary(userId, details.todoId());
+    if (todoSummary == null) {
+      return result;
+    }
+    return new ActiveFocusSessionResult(
+        new ActiveFocusSessionDetails(
+            details.sessionId(),
+            details.status(),
+            details.focusMinutes(),
+            details.breakMinutes(),
+            details.repeatCount(),
+            details.currentCycle(),
+            details.totalCycles(),
+            details.remainingCycles(),
+            details.phaseRemainingSeconds(),
+            details.phaseEndsAt(),
+            details.startedAt(),
+            details.todoId(),
+            todoSummary.title(),
+            todoSummary.categoryName()),
+        result.serverTime());
   }
 
   /**

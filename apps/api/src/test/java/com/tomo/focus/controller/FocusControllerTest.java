@@ -90,7 +90,10 @@ class FocusControllerTest {
                     4,
                     900,
                     OffsetDateTime.parse("2026-10-13T01:25:00Z"),
-                    OffsetDateTime.parse("2026-10-13T01:00:00Z")),
+                    OffsetDateTime.parse("2026-10-13T01:00:00Z"),
+                    12L,
+                    "API 명세서 작성",
+                    "백엔드"),
                 OffsetDateTime.parse("2026-10-13T01:10:00Z")));
 
     // when
@@ -112,6 +115,9 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(900))
         .andExpect(jsonPath("$.data.session.phaseEndsAt").value("2026-10-13T01:25:00Z"))
         .andExpect(jsonPath("$.data.session.startedAt").value("2026-10-13T01:00:00Z"))
+        .andExpect(jsonPath("$.data.session.todoId").value(12))
+        .andExpect(jsonPath("$.data.session.todoTitle").value("API 명세서 작성"))
+        .andExpect(jsonPath("$.data.session.categoryName").value("백엔드"))
         .andExpect(jsonPath("$.data.serverTime").value("2026-10-13T01:10:00Z"))
         .andExpect(jsonPath("$.meta.requestId").exists())
         .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
@@ -138,7 +144,10 @@ class FocusControllerTest {
                     3,
                     600,
                     null,
-                    OffsetDateTime.parse("2026-10-13T01:00:00Z")),
+                    OffsetDateTime.parse("2026-10-13T01:00:00Z"),
+                    null,
+                    null,
+                    null),
                 OffsetDateTime.parse("2026-10-13T01:40:00Z")));
 
     // when
@@ -153,6 +162,12 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.session.phaseRemainingSeconds").value(600))
         .andExpect(jsonPath("$.data.session", hasKey("phaseEndsAt")))
         .andExpect(jsonPath("$.data.session.phaseEndsAt").value(nullValue()))
+        .andExpect(jsonPath("$.data.session", hasKey("todoId")))
+        .andExpect(jsonPath("$.data.session.todoId").value(nullValue()))
+        .andExpect(jsonPath("$.data.session", hasKey("todoTitle")))
+        .andExpect(jsonPath("$.data.session.todoTitle").value(nullValue()))
+        .andExpect(jsonPath("$.data.session", hasKey("categoryName")))
+        .andExpect(jsonPath("$.data.session.categoryName").value(nullValue()))
         .andExpect(jsonPath("$.data.serverTime").value("2026-10-13T01:40:00Z"));
   }
 

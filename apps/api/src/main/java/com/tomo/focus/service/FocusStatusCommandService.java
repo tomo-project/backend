@@ -137,7 +137,10 @@ public class FocusStatusCommandService {
             remainingCycles(session, currentRound),
             timer.remainingSeconds(),
             timer.phaseEndsAt() == null ? null : toUtcOffset(timer.phaseEndsAt()),
-            toUtcOffset(session.getStartedAt()));
+            toUtcOffset(session.getStartedAt()),
+            session.getTodoId(),
+            null,
+            null);
     return new ActiveFocusSessionResult(details, toUtcOffset(now));
   }
 

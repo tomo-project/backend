@@ -17,6 +17,7 @@ import com.tomo.focus.exception.FocusErrorCode;
 import com.tomo.focus.service.command.ExtendFocusSessionCommand;
 import com.tomo.focus.service.command.LinkFocusSessionTodoCommand;
 import com.tomo.focus.service.command.StartFocusSessionCommand;
+import com.tomo.focus.service.model.ActiveFocusSessionDetails;
 import com.tomo.focus.service.model.ActiveFocusSessionResult;
 import com.tomo.focus.service.model.FocusSessionDetailResult;
 import com.tomo.focus.service.model.FocusSessionDetailSummary;
@@ -31,6 +32,7 @@ import com.tomo.focus.service.query.FocusSessionListQuery;
 import com.tomo.todo.exception.TodoErrorCode;
 import com.tomo.todo.service.TodoFocusQueryService;
 import com.tomo.todo.service.model.TodoFocusAccess;
+import com.tomo.todo.service.model.TodoFocusSummary;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -79,6 +81,83 @@ class FocusFacadeTest {
     // then
     assertThat(result).isEqualTo(expected);
     verify(focusStatusCommandService).findActiveSession(USER_ID);
+    verifyNoInteractions(todoFocusQueryService);
+  }
+
+  @Test
+  @DisplayName("활성 세션에 To-do가 연결되어 있으면 todoTitle과 categoryName을 조회해 결합한다")
+  void enrichesActiveSessionWithLinkedTodoSummary() {
+    // given
+    OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-13T01:00:00Z");
+    OffsetDateTime phaseEndsAt = OffsetDateTime.parse("2026-10-13T01:25:00Z");
+    OffsetDateTime serverTime = OffsetDateTime.parse("2026-10-13T01:10:00Z");
+    ActiveFocusSessionResult serviceResult =
+        new ActiveFocusSessionResult(
+            new ActiveFocusSessionDetails(
+                "session_01",
+                FocusSessionStatus.FOCUSING,
+                25,
+                5,
+                4,
+                1,
+                4,
+                4,
+                900,
+                phaseEndsAt,
+                startedAt,
+                10L,
+                null,
+                null),
+            serverTime);
+    when(focusStatusCommandService.findActiveSession(USER_ID)).thenReturn(serviceResult);
+    when(todoFocusQueryService.findTodoFocusSummary(USER_ID, 10L))
+        .thenReturn(new TodoFocusSummary(10L, "API 명세서 작성", "백엔드"));
+
+    // when
+    ActiveFocusSessionResult result = focusFacade.findActiveSession(USER_ID);
+
+    // then
+    assertThat(result.session()).isNotNull();
+    assertThat(result.session().todoId()).isEqualTo(10L);
+    assertThat(result.session().todoTitle()).isEqualTo("API 명세서 작성");
+    assertThat(result.session().categoryName()).isEqualTo("백엔드");
+    assertThat(result.serverTime()).isEqualTo(serverTime);
+    verify(todoFocusQueryService).findTodoFocusSummary(USER_ID, 10L);
+  }
+
+  @Test
+  @DisplayName("활성 세션에 연결된 To-do가 없으면 To-do 조회 없이 null 필드를 유지한다")
+  void skipsTodoLookupWhenActiveSessionHasNoTodo() {
+    // given
+    OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-13T01:00:00Z");
+    OffsetDateTime phaseEndsAt = OffsetDateTime.parse("2026-10-13T01:25:00Z");
+    OffsetDateTime serverTime = OffsetDateTime.parse("2026-10-13T01:10:00Z");
+    ActiveFocusSessionResult serviceResult =
+        new ActiveFocusSessionResult(
+            new ActiveFocusSessionDetails(
+                "session_01",
+                FocusSessionStatus.FOCUSING,
+                25,
+                5,
+                4,
+                1,
+                4,
+                4,
+                900,
+                phaseEndsAt,
+                startedAt,
+                null,
+                null,
+                null),
+            serverTime);
+    when(focusStatusCommandService.findActiveSession(USER_ID)).thenReturn(serviceResult);
+
+    // when
+    ActiveFocusSessionResult result = focusFacade.findActiveSession(USER_ID);
+
+    // then
+    assertThat(result).isEqualTo(serviceResult);
+    verifyNoInteractions(todoFocusQueryService);
   }
 
   @Test
