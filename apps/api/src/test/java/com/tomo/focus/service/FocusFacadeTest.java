@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.tomo.category.service.CategoryTodoQueryService;
 import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.auth.session.ActiveUserWriteLock;
 import com.tomo.common.exception.BusinessException;
@@ -53,6 +54,7 @@ class FocusFacadeTest {
   @Mock private FocusStatusCommandService focusStatusCommandService;
   @Mock private FocusQueryService focusQueryService;
   @Mock private TodoFocusQueryService todoFocusQueryService;
+  @Mock private CategoryTodoQueryService categoryTodoQueryService;
   @Mock private ActiveUserWriteLock userFocusSessionLockService;
 
   private FocusFacade focusFacade;
@@ -65,6 +67,7 @@ class FocusFacadeTest {
             focusStatusCommandService,
             focusQueryService,
             todoFocusQueryService,
+            categoryTodoQueryService,
             userFocusSessionLockService);
   }
 
@@ -111,7 +114,7 @@ class FocusFacadeTest {
             serverTime);
     when(focusStatusCommandService.findActiveSession(USER_ID)).thenReturn(serviceResult);
     when(todoFocusQueryService.findTodoFocusSummary(USER_ID, 10L))
-        .thenReturn(new TodoFocusSummary(10L, "API 명세서 작성", "백엔드"));
+        .thenReturn(new TodoFocusSummary(10L, "API 명세서 작성", "백엔드", false));
 
     // when
     ActiveFocusSessionResult result = focusFacade.findActiveSession(USER_ID);
@@ -123,6 +126,84 @@ class FocusFacadeTest {
     assertThat(result.session().categoryName()).isEqualTo("백엔드");
     assertThat(result.serverTime()).isEqualTo(serverTime);
     verify(todoFocusQueryService).findTodoFocusSummary(USER_ID, 10L);
+    verifyNoInteractions(categoryTodoQueryService);
+  }
+
+  @Test
+  @DisplayName("소프트 삭제된 To-do의 카테고리가 삭제되었으면 활성 세션 응답의 categoryName을 null로 반환한다")
+  void nullsCategoryNameWhenSoftDeletedTodoCategoryWasDeleted() {
+    // given
+    OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-13T01:00:00Z");
+    OffsetDateTime phaseEndsAt = OffsetDateTime.parse("2026-10-13T01:25:00Z");
+    OffsetDateTime serverTime = OffsetDateTime.parse("2026-10-13T01:10:00Z");
+    ActiveFocusSessionResult serviceResult =
+        new ActiveFocusSessionResult(
+            new ActiveFocusSessionDetails(
+                "session_01",
+                FocusSessionStatus.FOCUSING,
+                25,
+                5,
+                4,
+                1,
+                4,
+                4,
+                900,
+                phaseEndsAt,
+                startedAt,
+                10L,
+                null,
+                null),
+            serverTime);
+    when(focusStatusCommandService.findActiveSession(USER_ID)).thenReturn(serviceResult);
+    when(todoFocusQueryService.findTodoFocusSummary(USER_ID, 10L))
+        .thenReturn(new TodoFocusSummary(10L, "삭제된 할 일", "삭제된 카테고리", true));
+    when(categoryTodoQueryService.existsUserCategory(USER_ID, "삭제된 카테고리")).thenReturn(false);
+
+    // when
+    ActiveFocusSessionResult result = focusFacade.findActiveSession(USER_ID);
+
+    // then
+    assertThat(result.session()).isNotNull();
+    assertThat(result.session().todoId()).isEqualTo(10L);
+    assertThat(result.session().todoTitle()).isEqualTo("삭제된 할 일");
+    assertThat(result.session().categoryName()).isNull();
+    verify(categoryTodoQueryService).existsUserCategory(USER_ID, "삭제된 카테고리");
+  }
+
+  @Test
+  @DisplayName("활성 세션의 연결 To-do 요약 조회가 실패해도 활성 세션 응답을 그대로 반환한다")
+  void fallsBackToBaseActiveSessionWhenTodoSummaryLookupFails() {
+    // given
+    OffsetDateTime startedAt = OffsetDateTime.parse("2026-10-13T01:00:00Z");
+    OffsetDateTime phaseEndsAt = OffsetDateTime.parse("2026-10-13T01:25:00Z");
+    OffsetDateTime serverTime = OffsetDateTime.parse("2026-10-13T01:10:00Z");
+    ActiveFocusSessionResult serviceResult =
+        new ActiveFocusSessionResult(
+            new ActiveFocusSessionDetails(
+                "session_01",
+                FocusSessionStatus.FOCUSING,
+                25,
+                5,
+                4,
+                1,
+                4,
+                4,
+                900,
+                phaseEndsAt,
+                startedAt,
+                10L,
+                null,
+                null),
+            serverTime);
+    when(focusStatusCommandService.findActiveSession(USER_ID)).thenReturn(serviceResult);
+    when(todoFocusQueryService.findTodoFocusSummary(USER_ID, 10L))
+        .thenThrow(new RuntimeException("temporary lookup failure"));
+
+    // when
+    ActiveFocusSessionResult result = focusFacade.findActiveSession(USER_ID);
+
+    // then
+    assertThat(result).isEqualTo(serviceResult);
   }
 
   @Test

@@ -1,5 +1,6 @@
 package com.tomo.focus.service;
 
+import com.tomo.category.service.CategoryTodoQueryService;
 import com.tomo.common.auth.exception.AuthErrorCode;
 import com.tomo.common.auth.session.ActiveUserWriteLock;
 import com.tomo.common.exception.BusinessException;
@@ -30,25 +31,31 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 집중 세션 생성·조회·상태 변경과 관련 도메인 검증을 조정한다. */
 @Service
 public class FocusFacade {
+  private static final Logger LOG = LoggerFactory.getLogger(FocusFacade.class);
+
   private final FocusCommandService focusCommandService;
   private final FocusStatusCommandService focusStatusCommandService;
   private final FocusQueryService focusQueryService;
   private final TodoFocusQueryService todoFocusQueryService;
+  private final CategoryTodoQueryService categoryTodoQueryService;
   private final ActiveUserWriteLock userFocusSessionLockService;
 
   /**
-   * 집중 세션, To-do 검증 및 사용자 잠금 서비스를 주입받는다.
+   * 집중 세션, To-do·카테고리 조회 및 사용자 잠금 서비스를 주입받는다.
    *
    * @param focusCommandService 집중 세션 생성 서비스
    * @param focusStatusCommandService 집중 세션 상태 변경 서비스
    * @param focusQueryService 집중 세션 목록·기록 조회 서비스
    * @param todoFocusQueryService 집중 세션 연결용 To-do 조회 계약
+   * @param categoryTodoQueryService 소프트 삭제된 To-do의 카테고리 존재 여부 확인 계약
    * @param userFocusSessionLockService 사용자별 집중 세션 요청 잠금 서비스
    */
   @SuppressFBWarnings(
@@ -59,11 +66,13 @@ public class FocusFacade {
       FocusStatusCommandService focusStatusCommandService,
       FocusQueryService focusQueryService,
       TodoFocusQueryService todoFocusQueryService,
+      CategoryTodoQueryService categoryTodoQueryService,
       ActiveUserWriteLock userFocusSessionLockService) {
     this.focusCommandService = focusCommandService;
     this.focusStatusCommandService = focusStatusCommandService;
     this.focusQueryService = focusQueryService;
     this.todoFocusQueryService = todoFocusQueryService;
+    this.categoryTodoQueryService = categoryTodoQueryService;
     this.userFocusSessionLockService = userFocusSessionLockService;
   }
 
@@ -83,28 +92,46 @@ public class FocusFacade {
     if (details == null || details.todoId() == null) {
       return result;
     }
-    TodoFocusSummary todoSummary =
-        todoFocusQueryService.findTodoFocusSummary(userId, details.todoId());
-    if (todoSummary == null) {
+    try {
+      TodoFocusSummary todoSummary =
+          todoFocusQueryService.findTodoFocusSummary(userId, details.todoId());
+      if (todoSummary == null) {
+        return result;
+      }
+      String categoryName = resolveActiveTodoCategoryName(userId, todoSummary);
+      return new ActiveFocusSessionResult(
+          new ActiveFocusSessionDetails(
+              details.sessionId(),
+              details.status(),
+              details.focusMinutes(),
+              details.breakMinutes(),
+              details.repeatCount(),
+              details.currentCycle(),
+              details.totalCycles(),
+              details.remainingCycles(),
+              details.phaseRemainingSeconds(),
+              details.phaseEndsAt(),
+              details.startedAt(),
+              details.todoId(),
+              todoSummary.title(),
+              categoryName),
+          result.serverTime());
+    } catch (RuntimeException exception) {
+      LOG.warn(
+          "활성 집중 세션의 연결 To-do 요약 조회에 실패해 기본 활성 세션 응답을 반환합니다. sessionId={}, todoId={}",
+          details.sessionId(),
+          details.todoId(),
+          exception);
       return result;
     }
-    return new ActiveFocusSessionResult(
-        new ActiveFocusSessionDetails(
-            details.sessionId(),
-            details.status(),
-            details.focusMinutes(),
-            details.breakMinutes(),
-            details.repeatCount(),
-            details.currentCycle(),
-            details.totalCycles(),
-            details.remainingCycles(),
-            details.phaseRemainingSeconds(),
-            details.phaseEndsAt(),
-            details.startedAt(),
-            details.todoId(),
-            todoSummary.title(),
-            todoSummary.categoryName()),
-        result.serverTime());
+  }
+
+  private String resolveActiveTodoCategoryName(String userId, TodoFocusSummary todoSummary) {
+    String categoryName = todoSummary.categoryName();
+    if (categoryName == null || !todoSummary.deleted()) {
+      return categoryName;
+    }
+    return categoryTodoQueryService.existsUserCategory(userId, categoryName) ? categoryName : null;
   }
 
   /**

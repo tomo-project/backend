@@ -127,7 +127,8 @@ public class TodoQueryService
         todo.getCategoryName() == null || todo.getCategoryName().isBlank()
             ? null
             : todo.getCategoryName();
-    return new TodoFocusSummary(todo.getId(), todo.getTitle(), categoryName);
+    return new TodoFocusSummary(
+        todo.getId(), todo.getTitle(), categoryName, todo.getDeletedAt() != null);
   }
 
   /**

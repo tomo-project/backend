@@ -121,19 +121,19 @@ public record FocusSessionActiveResponse(
               description = "연결된 To-do ID (미연결 시 null)",
               example = "12",
               nullable = true,
-              requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+              requiredMode = Schema.RequiredMode.REQUIRED)
           Long todoId,
       @Schema(
               description = "연결된 To-do 제목 (미연결 시 null)",
               example = "API 명세서 작성",
               nullable = true,
-              requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+              requiredMode = Schema.RequiredMode.REQUIRED)
           String todoTitle,
       @Schema(
               description = "연결된 To-do의 공부 카테고리 이름 (미연결 또는 카테고리 미지정 시 null)",
               example = "백엔드",
               nullable = true,
-              requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+              requiredMode = Schema.RequiredMode.REQUIRED)
           String categoryName) {
 
     /**

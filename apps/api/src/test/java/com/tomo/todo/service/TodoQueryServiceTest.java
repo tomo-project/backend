@@ -413,6 +413,8 @@ class TodoQueryServiceTest {
             null,
             LocalDateTime.of(2026, 10, 13, 0, 0, 0));
     ReflectionTestUtils.setField(todoWithoutCategory, "id", 2L);
+    ReflectionTestUtils.setField(
+        todoWithoutCategory, "deletedAt", LocalDateTime.of(2026, 10, 13, 2, 0, 0));
     when(todoRepository.findAllByUserIdAndIdIn(USER_ID, List.of(1L)))
         .thenReturn(List.of(todoWithCategory));
     when(todoRepository.findAllByUserIdAndIdIn(USER_ID, List.of(2L)))
@@ -423,8 +425,8 @@ class TodoQueryServiceTest {
     TodoFocusSummary withoutCategory = service.findTodoFocusSummary(USER_ID, 2L);
 
     // then
-    assertThat(withCategory).isEqualTo(new TodoFocusSummary(1L, "API 명세서 작성", "백엔드"));
-    assertThat(withoutCategory).isEqualTo(new TodoFocusSummary(2L, "카테고리 삭제된 할 일", null));
+    assertThat(withCategory).isEqualTo(new TodoFocusSummary(1L, "API 명세서 작성", "백엔드", false));
+    assertThat(withoutCategory).isEqualTo(new TodoFocusSummary(2L, "카테고리 삭제된 할 일", null, true));
   }
 
   @Test
