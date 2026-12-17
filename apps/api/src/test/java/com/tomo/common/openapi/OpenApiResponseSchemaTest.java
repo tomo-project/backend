@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomo.category.controller.CategoryController;
 import com.tomo.category.service.CategoryFacade;
+import com.tomo.focus.controller.FocusController;
+import com.tomo.focus.service.FocusFacade;
 import com.tomo.user.controller.AuthController;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
@@ -229,6 +231,66 @@ class OpenApiResponseSchemaTest {
           assertThat(voidProperties.has("meta")).isTrue();
           assertThat(voidProperties.has("data")).isFalse();
         });
+  }
+
+  @Test
+  @DisplayName("실제 springdoc /v3/api-docs 출력에서 활성 집중 세션 응답의 ActiveSessionResponse 하위 속성이 등록된다")
+  void includesActiveFocusSessionChildSchemaInRealSpringDocOpenApiJson() {
+    // given
+    WebApplicationContextRunner runner =
+        new WebApplicationContextRunner()
+            .withConfiguration(
+                AutoConfigurations.of(
+                    JacksonAutoConfiguration.class,
+                    HttpMessageConvertersAutoConfiguration.class,
+                    WebMvcAutoConfiguration.class,
+                    DispatcherServletAutoConfiguration.class,
+                    SpringDocConfiguration.class,
+                    SpringDocWebMvcConfiguration.class))
+            .withUserConfiguration(OpenApiConfig.class, FocusDocsTestConfig.class)
+            .withPropertyValues("springdoc.api-docs.enabled=true");
+
+    // when
+    runner.run(
+        context -> {
+          assertThat(context).hasNotFailed();
+          OpenApiWebMvcResource resource = context.getBean(OpenApiWebMvcResource.class);
+          MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v3/api-docs");
+          byte[] bytes = resource.openapiJson(request, "/v3/api-docs", Locale.KOREA);
+          JsonNode spec = new ObjectMapper().readTree(new String(bytes, StandardCharsets.UTF_8));
+
+          // then
+          JsonNode sessionProperty =
+              spec.path("components")
+                  .path("schemas")
+                  .path("FocusSessionActiveResponse")
+                  .path("properties")
+                  .path("session");
+          assertThat(sessionProperty.has("type")).isFalse();
+          assertThat(sessionProperty.has("$ref")).isFalse();
+          assertThat(sessionProperty.path("oneOf")).hasSize(2);
+          assertThat(sessionProperty.path("oneOf").get(0).path("$ref").asText())
+              .isEqualTo("#/components/schemas/ActiveSessionResponse");
+          assertThat(sessionProperty.path("oneOf").get(1).path("type").asText()).isEqualTo("null");
+          JsonNode activeSessionProperties =
+              spec.path("components")
+                  .path("schemas")
+                  .path("ActiveSessionResponse")
+                  .path("properties");
+          assertThat(activeSessionProperties.has("todoId")).isTrue();
+          assertThat(activeSessionProperties.has("todoTitle")).isTrue();
+          assertThat(activeSessionProperties.has("categoryName")).isTrue();
+        });
+  }
+
+  @Configuration(proxyBeanMethods = false)
+  @EnableConfigurationProperties(SpringDocConfigProperties.class)
+  static class FocusDocsTestConfig {
+
+    @Bean
+    FocusController focusController() {
+      return new FocusController(mock(FocusFacade.class));
+    }
   }
 
   @Configuration(proxyBeanMethods = false)

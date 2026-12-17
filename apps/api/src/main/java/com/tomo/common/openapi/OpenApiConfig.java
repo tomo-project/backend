@@ -19,6 +19,7 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springdoc.core.customizers.OperationCustomizer;
@@ -179,8 +180,36 @@ public class OpenApiConfig {
           voidSchema.getProperties().remove("data");
           voidSchema.setDescription("데이터 본문이 없는 공통 성공 응답");
         }
+        normalizeNullableRefProperties(schemas);
       }
     };
+  }
+
+  private static void normalizeNullableRefProperties(Map<String, Schema> schemas) {
+    for (Schema<?> schema : schemas.values()) {
+      Map<String, Schema> properties = schema.getProperties();
+      if (properties == null || properties.isEmpty()) {
+        continue;
+      }
+      for (Schema<?> property : properties.values()) {
+        if (isBrokenNullableRef(property)) {
+          String ref = property.get$ref();
+          property.set$ref(null);
+          property.setType(null);
+          property.setTypes(null);
+          property.setOneOf(
+              List.of(new Schema<>().$ref(ref), new Schema<>().types(Set.of("null"))));
+        }
+      }
+    }
+  }
+
+  private static boolean isBrokenNullableRef(Schema<?> property) {
+    if (property == null || property.get$ref() == null) {
+      return false;
+    }
+    return "null".equals(property.getType())
+        || (property.getTypes() != null && property.getTypes().contains("null"));
   }
 
   private ResolvedSchema resolveReturnTypeSchema(Type returnType) {
