@@ -579,6 +579,8 @@ class FocusSessionPersistenceTest {
     FocusSessionSummaryItem second = page1.items().get(0);
     assertThat(second.sessionId()).isEqualTo("session_list_older");
     assertThat(second.status()).isEqualTo(FocusSessionStatus.STOPPED);
+    assertThat(second.repeatCount()).isEqualTo(4);
+    assertThat(second.currentCount()).isZero();
     assertThat(second.totalFocusMinutes()).isEqualTo(12);
     assertThat(second.todoId()).isEqualTo(deletedTodo.getId());
     assertThat(second.recordId()).isNull();

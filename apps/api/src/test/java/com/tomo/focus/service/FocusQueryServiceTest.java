@@ -325,12 +325,12 @@ class FocusQueryServiceTest {
         createSession(
             "session_todo_12",
             12L,
-            FocusSessionStatus.COMPLETED,
-            2,
+            FocusSessionStatus.STOPPED,
+            3,
             1500,
             300,
             startedAt,
-            startedAt.plusMinutes(55));
+            startedAt.plusMinutes(65));
     FocusRound completedRound1 =
         createRoundWithCompletion(
             1L,
@@ -346,13 +346,15 @@ class FocusQueryServiceTest {
             2,
             startedAt.plusMinutes(30),
             startedAt.plusMinutes(55),
-            startedAt.plusMinutes(55));
+            startedAt.plusMinutes(60));
+    FocusRound interruptedRound3 =
+        createRound(3L, "session_todo_12", 3, startedAt.plusMinutes(60), startedAt.plusMinutes(65));
     when(focusSessionRepository.findTerminalSessionsByTodoId(
             eq(USER_ID), eq(TERMINAL_STATUSES), eq(12L), eq(null), eq(null), eq(pageable)))
         .thenReturn(new PageImpl<>(List.of(session), pageable, 1));
     when(focusRoundRepository.findAllBySessionIdInOrderByRoundNoAsc(List.of("session_todo_12")))
-        .thenReturn(List.of(completedRound1, completedRound2));
-    when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(1L, 2L)))
+        .thenReturn(List.of(completedRound1, completedRound2, interruptedRound3));
+    when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(1L, 2L, 3L)))
         .thenReturn(
             List.of(
                 createInterval(1L, FocusIntervalKind.FOCUS, startedAt, startedAt.plusMinutes(25)),
@@ -360,7 +362,12 @@ class FocusQueryServiceTest {
                     2L,
                     FocusIntervalKind.FOCUS,
                     startedAt.plusMinutes(30),
-                    startedAt.plusMinutes(55))));
+                    startedAt.plusMinutes(55)),
+                createInterval(
+                    3L,
+                    FocusIntervalKind.FOCUS,
+                    startedAt.plusMinutes(60),
+                    startedAt.plusMinutes(65))));
     when(focusSessionRepository.findReflectionNotesBySessionIds(List.of("session_todo_12")))
         .thenReturn(List.of());
 
@@ -372,8 +379,9 @@ class FocusQueryServiceTest {
     assertThat(result.items()).hasSize(1);
     FocusSessionSummaryItem item = result.items().get(0);
     assertThat(item.todoId()).isEqualTo(12L);
+    assertThat(item.repeatCount()).isEqualTo(3);
     assertThat(item.currentCount()).isEqualTo(2);
-    assertThat(item.totalFocusMinutes()).isEqualTo(50);
+    assertThat(item.totalFocusMinutes()).isEqualTo(55);
   }
 
   @Test
