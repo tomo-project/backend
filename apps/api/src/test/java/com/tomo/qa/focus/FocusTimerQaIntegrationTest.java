@@ -1936,6 +1936,7 @@ class FocusTimerQaIntegrationTest {
             .andExpect(jsonPath("$.data.totalFocusMinutes").value(5))
             .andExpect(jsonPath("$.data.totalPausedMinutes").value(0))
             .andExpect(jsonPath("$.data.totalBreakMinutes").value(1))
+            .andExpect(jsonPath("$.data.todoId").value(todoIdA))
             .andExpect(jsonPath("$.data.todoTitle").value("삭제 예정 학습"))
             .andExpect(jsonPath("$.data.startedAt").value(t0.toString()))
             .andExpect(jsonPath("$.data.endedAt").value(tComplete.toString()))
@@ -2004,6 +2005,8 @@ class FocusTimerQaIntegrationTest {
     // then
     JsonNode data =
         objectMapper.readTree(detailResult.getResponse().getContentAsString()).path("data");
+    assertThat(data.has("todoId")).isTrue();
+    assertThat(data.path("todoId").isNull()).isTrue();
     assertThat(data.path("todoTitle").isNull()).isTrue();
     assertThat(Instant.parse(data.path("endedAt").asText()).toEpochMilli())
         .isEqualTo(toEpochMillis(sessionBeforeRead.get("updated_at")));
@@ -2079,6 +2082,8 @@ class FocusTimerQaIntegrationTest {
     // then
     JsonNode data =
         objectMapper.readTree(detailResult.getResponse().getContentAsString()).path("data");
+    assertThat(data.has("todoId")).isTrue();
+    assertThat(data.path("todoId").isNull()).isTrue();
     assertThat(data.path("todoTitle").isNull()).isTrue();
     assertThat(data.path("totalFocusMinutes").asInt()).isEqualTo(179 / 60);
     assertThat(data.path("totalPausedMinutes").asInt()).isEqualTo(61 / 60);
@@ -2364,9 +2369,21 @@ class FocusTimerQaIntegrationTest {
             .andExpect(jsonPath("$.data.totalElements").value(3))
             .andExpect(jsonPath("$.data.session.length()").value(1))
             .andExpect(jsonPath("$.data.session[0].sessionId").value(earliestIdA))
+            .andExpect(jsonPath("$.data.session[0].currentCount").isNumber())
             .andExpect(jsonPath("$.data.session[0].todoTitle").value("월요일 시작 할 일"))
             .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(1))
             .andReturn();
+    mockMvc
+        .perform(
+            get(SESSION_LIST_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(accountA))
+                .param("todoId", Long.toString(activeTodoIdA)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.totalElements").value(1))
+        .andExpect(jsonPath("$.data.session.length()").value(1))
+        .andExpect(jsonPath("$.data.session[0].sessionId").value(earliestIdA))
+        .andExpect(jsonPath("$.data.session[0].currentCount").isNumber())
+        .andExpect(jsonPath("$.data.session[0].todoTitle").value("월요일 시작 할 일"));
 
     // then
     JsonNode middleItem =
