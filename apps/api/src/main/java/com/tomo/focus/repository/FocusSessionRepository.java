@@ -73,6 +73,41 @@ public interface FocusSessionRepository extends JpaRepository<FocusSession, Stri
       Pageable pageable);
 
   /**
+   * 사용자의 특정 To-do에 연결된 종료 집중 세션을 최신 시작 시각 순으로 페이지 조회한다. 기간 경계가 null이면 전체 기간을 조회한다.
+   *
+   * @param userId 사용자 식별자
+   * @param statuses 조회 대상 종료 상태 목록
+   * @param todoId 연결된 To-do ID
+   * @param startUtc 조회 시작 시각(UTC, 포함, 전체 기간 조회 시 null)
+   * @param endUtcExclusive 조회 종료 시각(UTC, 미포함, 전체 기간 조회 시 null)
+   * @param pageable 페이지 요청 정보
+   * @return 조건에 맞는 종료된 집중 세션 페이지
+   */
+  @Query(
+      value =
+          "select s from FocusSession s "
+              + "where s.userId = :userId "
+              + "and s.status in :statuses "
+              + "and s.todoId = :todoId "
+              + "and (:startUtc is null or s.startedAt >= :startUtc) "
+              + "and (:endUtcExclusive is null or s.startedAt < :endUtcExclusive) "
+              + "order by s.startedAt desc, s.id desc",
+      countQuery =
+          "select count(s) from FocusSession s "
+              + "where s.userId = :userId "
+              + "and s.status in :statuses "
+              + "and s.todoId = :todoId "
+              + "and (:startUtc is null or s.startedAt >= :startUtc) "
+              + "and (:endUtcExclusive is null or s.startedAt < :endUtcExclusive)")
+  Page<FocusSession> findTerminalSessionsByTodoId(
+      @Param("userId") String userId,
+      @Param("statuses") Collection<FocusSessionStatus> statuses,
+      @Param("todoId") Long todoId,
+      @Param("startUtc") LocalDateTime startUtc,
+      @Param("endUtcExclusive") LocalDateTime endUtcExclusive,
+      Pageable pageable);
+
+  /**
    * 집중 세션 ID 목록에 연결된 집중 회고 ID와 한 줄 회고 내용을 일괄 조회한다.
    *
    * @param sessionIds 집중 세션 ID 목록

@@ -172,6 +172,7 @@ public class FocusFacade {
                         item.focusMinutes(),
                         item.breakMinutes(),
                         item.repeatCount(),
+                        item.currentCount(),
                         item.totalFocusMinutes(),
                         item.todoId() == null ? null : todoTitleById.get(item.todoId()),
                         item.recordId(),
@@ -216,6 +217,7 @@ public class FocusFacade {
         summary.totalFocusMinutes(),
         summary.totalPausedMinutes(),
         summary.totalBreakMinutes(),
+        summary.todoId(),
         todoTitle,
         summary.startedAt(),
         summary.endedAt());

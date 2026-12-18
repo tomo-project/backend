@@ -164,20 +164,32 @@ public class FocusQueryService
 
     int resolvedPage = query.page() != null ? query.page() : DEFAULT_PAGE;
     int resolvedSize = query.size() != null ? query.size() : DEFAULT_SIZE;
-    LocalDate baseDate =
-        query.date() != null ? query.date() : LocalDate.now(clock.withZone(KST_ZONE));
-    LocalDate startDate = resolveStartDate(baseDate, query.period());
-    LocalDate endDateExclusive = resolveEndDateExclusive(startDate, query.period());
-    LocalDateTime startUtc = toUtcLocalDateTime(startDate);
-    LocalDateTime endUtcExclusive = toUtcLocalDateTime(endDateExclusive);
+    LocalDateTime startUtc = null;
+    LocalDateTime endUtcExclusive = null;
+    if (query.period() != null) {
+      LocalDate baseDate =
+          query.date() != null ? query.date() : LocalDate.now(clock.withZone(KST_ZONE));
+      LocalDate startDate = resolveStartDate(baseDate, query.period());
+      LocalDate endDateExclusive = resolveEndDateExclusive(startDate, query.period());
+      startUtc = toUtcLocalDateTime(startDate);
+      endUtcExclusive = toUtcLocalDateTime(endDateExclusive);
+    }
 
     Page<FocusSession> sessionPage =
-        focusSessionRepository.findTerminalSessionsInPeriod(
-            query.userId(),
-            TERMINAL_STATUSES,
-            startUtc,
-            endUtcExclusive,
-            PageRequest.of(resolvedPage, resolvedSize));
+        query.todoId() == null
+            ? focusSessionRepository.findTerminalSessionsInPeriod(
+                query.userId(),
+                TERMINAL_STATUSES,
+                startUtc,
+                endUtcExclusive,
+                PageRequest.of(resolvedPage, resolvedSize))
+            : focusSessionRepository.findTerminalSessionsByTodoId(
+                query.userId(),
+                TERMINAL_STATUSES,
+                query.todoId(),
+                startUtc,
+                endUtcExclusive,
+                PageRequest.of(resolvedPage, resolvedSize));
 
     List<FocusSession> sessions = sessionPage.getContent();
     if (sessions.isEmpty()) {
@@ -202,6 +214,8 @@ public class FocusQueryService
     List<FocusSessionSummaryItem> items = new ArrayList<>(sessions.size());
     for (FocusSession session : sessions) {
       List<FocusRound> sessionRounds = roundsBySessionId.getOrDefault(session.getId(), List.of());
+      int completedRoundCount =
+          (int) sessionRounds.stream().filter(round -> round.getFocusCompletedAt() != null).count();
       int totalFocusMinutes = calculateTotalFocusMinutes(sessionRounds, intervalsByRoundId);
       ReflectionSummary reflection = reflectionBySessionId.get(session.getId());
       items.add(
@@ -211,6 +225,7 @@ public class FocusQueryService
               session.getFocusSeconds() / SECONDS_PER_MINUTE,
               session.getBreakSeconds() / SECONDS_PER_MINUTE,
               session.getRepeatCount(),
+              completedRoundCount,
               totalFocusMinutes,
               session.getTodoId(),
               reflection == null ? null : reflection.recordId(),
@@ -456,7 +471,13 @@ public class FocusQueryService
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
     validateUserId(query.userId());
-    if (query.period() == null) {
+    if (query.todoId() != null && query.todoId() <= 0) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    if (query.period() == null && query.todoId() == null) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    if (query.period() == null && query.date() != null) {
       throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
     }
     if (query.page() != null && query.page() < 0) {

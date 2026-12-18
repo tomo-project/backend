@@ -78,8 +78,9 @@ public class FocusController implements FocusApiDocs {
    * 인증된 사용자의 기간 내 종료된 집중 세션 목록을 조회한다.
    *
    * @param userId 인증된 사용자 ID
-   * @param period 조회 기간 단위 (DAY, WEEK, MONTH)
+   * @param period 조회 기간 단위 (DAY, WEEK, MONTH). todoId가 있을 때 생략하면 전체 기간 조회
    * @param date 조회할 기간에 포함되는 기준일 (미전달 시 오늘)
+   * @param todoId 특정 To-do에 연결된 세션만 조회할 To-do ID (선택)
    * @param page 페이지 번호(0부터 시작, 미전달 시 0)
    * @param size 페이지 크기 (미전달 시 20)
    * @param request HTTP 요청
@@ -89,12 +90,19 @@ public class FocusController implements FocusApiDocs {
   @GetMapping("/sessionList")
   public CommonResponse<FocusSessionListResponse> getFocusSessionList(
       @AuthenticationPrincipal String userId,
-      @RequestParam("period") FocusSessionPeriod period,
+      @RequestParam(value = "period", required = false) FocusSessionPeriod period,
       @RequestParam(value = "date", required = false) LocalDate date,
+      @RequestParam(value = "todoId", required = false) Long todoId,
       @RequestParam(value = "page", required = false) Integer page,
       @RequestParam(value = "size", required = false) Integer size,
       HttpServletRequest request) {
-    FocusSessionListQuery query = new FocusSessionListQuery(userId, period, date, page, size);
+    if ((period == null && todoId == null)
+        || (period == null && date != null)
+        || (todoId != null && todoId <= 0)) {
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
+    FocusSessionListQuery query =
+        new FocusSessionListQuery(userId, period, date, todoId, page, size);
     FocusSessionListResult result = focusFacade.getSessionList(query);
     LOG.debug("집중 세션 목록 조회 완료");
     return CommonResponse.success(FocusSessionListResponse.from(result), request.getRequestId());

@@ -274,6 +274,7 @@ class FocusFacadeTest {
                     25,
                     5,
                     4,
+                    4,
                     100,
                     10L,
                     1L,
@@ -286,6 +287,7 @@ class FocusFacadeTest {
                     25,
                     5,
                     4,
+                    1,
                     30,
                     null,
                     null,
@@ -307,9 +309,11 @@ class FocusFacadeTest {
     assertThat(result.size()).isEqualTo(20);
     assertThat(result.totalElements()).isEqualTo(2);
     assertThat(result.sessions()).hasSize(2);
+    assertThat(result.sessions().get(0).currentCount()).isEqualTo(4);
     assertThat(result.sessions().get(0).todoTitle()).isEqualTo("API 명세서 작성");
     assertThat(result.sessions().get(0).recordId()).isEqualTo(1L);
     assertThat(result.sessions().get(0).reflection()).isEqualTo("집중이 잘 되었음");
+    assertThat(result.sessions().get(1).currentCount()).isEqualTo(1);
     assertThat(result.sessions().get(1).todoTitle()).isNull();
     assertThat(result.sessions().get(1).recordId()).isNull();
     assertThat(result.sessions().get(1).reflection()).isNull();

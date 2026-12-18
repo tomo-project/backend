@@ -312,6 +312,97 @@ class FocusQueryServiceTest {
     FocusSessionSummaryItem item = result.items().get(0);
     assertThat(item.recordId()).isNull();
     assertThat(item.reflection()).isNull();
+    assertThat(item.currentCount()).isZero();
+  }
+
+  @Test
+  @DisplayName("todoId만 전달하면 전체 기간에서 해당 To-do의 종료 세션을 조회하고 완료 회차 수를 집계한다")
+  void getsSessionListFilteredByTodoIdAcrossAllTime() {
+    // given
+    PageRequest pageable = PageRequest.of(0, 20);
+    LocalDateTime startedAt = LocalDateTime.of(2026, 10, 13, 1, 0, 0);
+    FocusSession session =
+        createSession(
+            "session_todo_12",
+            12L,
+            FocusSessionStatus.COMPLETED,
+            2,
+            1500,
+            300,
+            startedAt,
+            startedAt.plusMinutes(55));
+    FocusRound completedRound1 =
+        createRoundWithCompletion(
+            1L,
+            "session_todo_12",
+            1,
+            startedAt,
+            startedAt.plusMinutes(25),
+            startedAt.plusMinutes(30));
+    FocusRound completedRound2 =
+        createRoundWithCompletion(
+            2L,
+            "session_todo_12",
+            2,
+            startedAt.plusMinutes(30),
+            startedAt.plusMinutes(55),
+            startedAt.plusMinutes(55));
+    when(focusSessionRepository.findTerminalSessionsByTodoId(
+            eq(USER_ID), eq(TERMINAL_STATUSES), eq(12L), eq(null), eq(null), eq(pageable)))
+        .thenReturn(new PageImpl<>(List.of(session), pageable, 1));
+    when(focusRoundRepository.findAllBySessionIdInOrderByRoundNoAsc(List.of("session_todo_12")))
+        .thenReturn(List.of(completedRound1, completedRound2));
+    when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(1L, 2L)))
+        .thenReturn(
+            List.of(
+                createInterval(1L, FocusIntervalKind.FOCUS, startedAt, startedAt.plusMinutes(25)),
+                createInterval(
+                    2L,
+                    FocusIntervalKind.FOCUS,
+                    startedAt.plusMinutes(30),
+                    startedAt.plusMinutes(55))));
+    when(focusSessionRepository.findReflectionNotesBySessionIds(List.of("session_todo_12")))
+        .thenReturn(List.of());
+
+    // when
+    FocusSessionSummaryPage result =
+        service.getSessionList(new FocusSessionListQuery(USER_ID, null, null, 12L, 0, 20));
+
+    // then
+    assertThat(result.items()).hasSize(1);
+    FocusSessionSummaryItem item = result.items().get(0);
+    assertThat(item.todoId()).isEqualTo(12L);
+    assertThat(item.currentCount()).isEqualTo(2);
+    assertThat(item.totalFocusMinutes()).isEqualTo(50);
+  }
+
+  @Test
+  @DisplayName("period 없이 date만 전달하거나 todoId가 0 이하이면 INVALID_REQUEST를 던진다")
+  void rejectsDateWithoutPeriodOrNonPositiveTodoId() {
+    // given
+    FocusSessionListQuery dateWithoutPeriod =
+        new FocusSessionListQuery(USER_ID, null, LocalDate.of(2026, 10, 13), 12L, 0, 20);
+    FocusSessionListQuery nonPositiveTodoId =
+        new FocusSessionListQuery(USER_ID, FocusSessionPeriod.DAY, null, 0L, 0, 20);
+
+    // when
+    Throwable dateWithoutPeriodThrown =
+        catchThrowable(() -> service.getSessionList(dateWithoutPeriod));
+    Throwable nonPositiveTodoIdThrown =
+        catchThrowable(() -> service.getSessionList(nonPositiveTodoId));
+
+    // then
+    assertThat(dateWithoutPeriodThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    assertThat(nonPositiveTodoIdThrown)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+    verifyNoInteractions(focusSessionRepository, focusRoundRepository, focusIntervalRepository);
   }
 
   @Test

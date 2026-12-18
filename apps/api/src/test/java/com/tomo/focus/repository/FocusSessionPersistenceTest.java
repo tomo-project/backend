@@ -441,14 +441,22 @@ class FocusSessionPersistenceTest {
             newestStart,
             newestStart.plusMinutes(70));
     FocusRound newestRound1 =
-        persistRound(newestSession.getId(), 1, 1500, 300, newestStart, newestStart.plusMinutes(30));
+        persistRoundWithFocusCompletion(
+            newestSession.getId(),
+            1,
+            1500,
+            300,
+            newestStart,
+            newestStart.plusMinutes(25),
+            newestStart.plusMinutes(30));
     FocusRound newestRound2 =
-        persistRound(
+        persistRoundWithFocusCompletion(
             newestSession.getId(),
             2,
             2100,
             300,
             newestStart.plusMinutes(30),
+            newestStart.plusMinutes(55),
             newestStart.plusMinutes(66));
     persistInterval(
         newestRound1.getId(), FocusIntervalKind.FOCUS, newestStart, newestStart.plusMinutes(25));
@@ -537,6 +545,9 @@ class FocusSessionPersistenceTest {
         focusQueryService.getSessionList(
             new FocusSessionListQuery(
                 owner.getId(), FocusSessionPeriod.DAY, LocalDate.of(2026, 10, 13), 1, 1));
+    FocusSessionSummaryPage byTodoAllTime =
+        focusQueryService.getSessionList(
+            new FocusSessionListQuery(owner.getId(), null, null, activeTodo.getId(), 0, 20));
     Map<Long, String> todoTitles =
         todoQueryService.findTodoTitlesByIds(
             owner.getId(), List.of(activeTodo.getId(), deletedTodo.getId()));
@@ -550,8 +561,13 @@ class FocusSessionPersistenceTest {
     assertThat(first.focusMinutes()).isEqualTo(25);
     assertThat(first.breakMinutes()).isEqualTo(5);
     assertThat(first.repeatCount()).isEqualTo(2);
+    assertThat(first.currentCount()).isEqualTo(2);
     assertThat(first.totalFocusMinutes()).isEqualTo(60);
     assertThat(first.todoId()).isEqualTo(activeTodo.getId());
+    assertThat(byTodoAllTime.totalElements()).isEqualTo(1);
+    assertThat(byTodoAllTime.items()).hasSize(1);
+    assertThat(byTodoAllTime.items().get(0).sessionId()).isEqualTo("session_list_newest");
+    assertThat(byTodoAllTime.items().get(0).currentCount()).isEqualTo(2);
     assertThat(first.recordId()).isNotNull().isPositive();
     assertThat(first.reflection()).isEqualTo("집중이 잘 되었음");
     assertThat(first.startedAt()).isEqualTo(OffsetDateTime.of(newestStart, ZoneOffset.UTC));

@@ -60,6 +60,7 @@ public record FocusSessionListResponse(
    * @param focusMinutes 설정 집중시간(분)
    * @param breakMinutes 설정 휴식시간(분)
    * @param repeatCount 반복 횟수
+   * @param currentCount 집중을 완료한 뽀모도로 회차 수
    * @param totalFocusMinutes 실제 총 집중 시간(분, 연장 포함)
    * @param todoTitle 연결된 To-do 제목
    * @param recordId 작성된 집중 회고 ID
@@ -93,6 +94,11 @@ public record FocusSessionListResponse(
           int breakMinutes,
       @Schema(description = "반복 횟수", example = "4", requiredMode = Schema.RequiredMode.REQUIRED)
           int repeatCount,
+      @Schema(
+              description = "집중을 완료한 뽀모도로 회차 수",
+              example = "4",
+              requiredMode = Schema.RequiredMode.REQUIRED)
+          int currentCount,
       @Schema(
               description = "실제 총 집중 시간(분, 연장 포함)",
               example = "100",
@@ -140,6 +146,7 @@ public record FocusSessionListResponse(
           item.focusMinutes(),
           item.breakMinutes(),
           item.repeatCount(),
+          item.currentCount(),
           item.totalFocusMinutes(),
           item.todoTitle(),
           item.recordId(),

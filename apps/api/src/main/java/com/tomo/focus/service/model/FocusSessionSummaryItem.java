@@ -11,6 +11,7 @@ import java.time.OffsetDateTime;
  * @param focusMinutes 설정 집중시간(분)
  * @param breakMinutes 설정 휴식시간(분)
  * @param repeatCount 반복 횟수
+ * @param currentCount 집중을 완료한 뽀모도로 회차 수
  * @param totalFocusMinutes 실제 총 집중 시간(분, 연장 포함)
  * @param todoId 연결된 To-do ID (없으면 null)
  * @param recordId 작성된 집중 회고 ID (없으면 null)
@@ -24,6 +25,7 @@ public record FocusSessionSummaryItem(
     int focusMinutes,
     int breakMinutes,
     int repeatCount,
+    int currentCount,
     int totalFocusMinutes,
     Long todoId,
     Long recordId,

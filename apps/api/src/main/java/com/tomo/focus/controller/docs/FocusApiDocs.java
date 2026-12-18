@@ -206,8 +206,9 @@ public interface FocusApiDocs {
    * 인증된 사용자의 기간 내 종료된 집중 세션 목록을 조회한다.
    *
    * @param userId 인증된 사용자 ID
-   * @param period 조회 기간 단위 (DAY, WEEK, MONTH)
+   * @param period 조회 기간 단위 (DAY, WEEK, MONTH). todoId가 있을 때 생략하면 전체 기간 조회
    * @param date 조회할 기간에 포함되는 기준일 (미전달 시 오늘)
+   * @param todoId 특정 To-do에 연결된 세션만 조회할 To-do ID (선택)
    * @param page 페이지 번호(0부터 시작, 미전달 시 0)
    * @param size 페이지 크기 (미전달 시 20)
    * @param request HTTP 요청
@@ -221,8 +222,9 @@ public interface FocusApiDocs {
 
           ### 요청 조건
           - `GET /api/v1/focus-sessions/sessionList`로 요청하며 `Authorization: Bearer {accessToken}` 헤더가 필요하고 Request Body는 없습니다.
-          - `period` (Query, 필수): 조회 기간 단위이며 `DAY`(일), `WEEK`(주), `MONTH`(월) 중 하나여야 합니다.
-          - `date` (Query, 선택): 조회할 기간에 포함되는 기준일(`YYYY-MM-DD`, KST 기준)이며 미전달 시 서버 기준 오늘 날짜를 사용합니다.
+          - `period` (Query, 조건부 필수): 조회 기간 단위이며 `DAY`(일), `WEEK`(주), `MONTH`(월) 중 하나여야 하고 `todoId` 없이 생략할 수 없습니다.
+          - `date` (Query, 선택): 조회할 기간에 포함되는 기준일(`YYYY-MM-DD`, KST 기준)이며 `period` 지정 시 미전달이면 서버 기준 오늘 날짜를 사용하고 `period` 없이 단독 전달할 수 없습니다.
+          - `todoId` (Query, 선택): 특정 To-do에 연결된 종료 세션만 필터링할 양의 정수 ID이며 `period` 없이 전달하면 해당 To-do의 전체 기간 세션을 조회합니다.
           - `page` (Query, 선택): `0`부터 시작하는 페이지 번호로 미전달 시 `0`이며 음수는 허용하지 않습니다.
           - `size` (Query, 선택): 페이지 크기로 미전달 시 `20`이며 `1` 이상의 정수여야 합니다.
 
@@ -230,6 +232,7 @@ public interface FocusApiDocs {
           - 종료된 상태(`COMPLETED`, `STOPPED`)의 본인 세션만 조회하며 진행 중인 활성 세션은 `GET /api/v1/focus-sessions/active`에서 조회합니다.
           - 기간 경계는 한국 표준시(`Asia/Seoul`) 기준 `startedAt`으로 계산하며 `WEEK`는 기준일이 속한 월요일~일요일(ISO-8601)을 조회합니다.
           - 정렬 순서는 최신 시작 시각 내림차순(`startedAt DESC`)입니다.
+          - `currentCount`는 집중을 끝까지 완료한 뽀모도로 회차 수(`focus_completed_at`이 기록된 회차 수)를 반환하며 집중 도중 중단된 회차는 포함하지 않습니다.
           - `totalFocusMinutes`는 연장 집중을 포함한 닫힌 `FOCUS` 시간 구간의 합계를 분 단위로 내림 계산하며 `BREAK`와 `PAUSE`는 제외합니다.
 
           ### 응답 및 프론트 연동
@@ -240,7 +243,7 @@ public interface FocusApiDocs {
           - `endedAt`은 세션이 `COMPLETED` 또는 `STOPPED` 상태로 최종 종료된 시각을 반환하며 날짜·시간은 UTC 기준 ISO 8601 형식입니다.
 
           ### 오류 코드
-          - `400 INVALID_REQUEST`: `period` 누락·허용되지 않은 값, `date` 형식 오류, 음수 `page` 또는 0 이하 `size`
+          - `400 INVALID_REQUEST`: `period`와 `todoId`가 모두 누락된 경우, 허용되지 않은 `period`, `period` 없이 `date`만 전달한 경우, 0 이하 `todoId`, `date` 형식 오류, 음수 `page` 또는 0 이하 `size`
           - `401 INVALID_ACCESS_TOKEN`: Access Token이 없거나 형식이 올바르지 않거나 만료·폐기된 경우
           - `500 INTERNAL_SERVER_ERROR`: 서버 내부 처리 오류
           """,
@@ -268,6 +271,7 @@ public interface FocusApiDocs {
                                   "focusMinutes": 25,
                                   "breakMinutes": 5,
                                   "repeatCount": 4,
+                                  "currentCount": 4,
                                   "totalFocusMinutes": 100,
                                   "todoTitle": "API 명세서 작성",
                                   "recordId": 1,
@@ -380,13 +384,21 @@ public interface FocusApiDocs {
   })
   CommonResponse<FocusSessionListResponse> getFocusSessionList(
       @Parameter(hidden = true) String userId,
-      @Parameter(description = "조회 기간 단위 (DAY, WEEK, MONTH)", example = "WEEK", required = true)
+      @Parameter(
+              description = "조회 기간 단위 (DAY, WEEK, MONTH, todoId 전달 시 생략 가능)",
+              example = "WEEK",
+              required = false)
           FocusSessionPeriod period,
       @Parameter(
               description = "조회할 기간에 포함되는 기준일 (미전달 시 오늘, KST 기준)",
               example = "2026-10-13",
               required = false)
           LocalDate date,
+      @Parameter(
+              description = "특정 To-do에 연결된 세션만 조회할 To-do ID (1 이상의 정수)",
+              example = "12",
+              required = false)
+          Long todoId,
       @Parameter(description = "페이지 번호 (0부터 시작, 기본값 0)", example = "0", required = false)
           Integer page,
       @Parameter(description = "페이지 크기 (기본값 20)", example = "20", required = false) Integer size,
@@ -417,7 +429,7 @@ public interface FocusApiDocs {
           - `totalFocusMinutes`, `totalPausedMinutes`, `totalBreakMinutes`는 각각 닫힌 `FOCUS`(연장 포함), `PAUSE`, `BREAK` 시간 구간의 합계를 분 단위로 내림 계산합니다.
 
           ### 응답 및 프론트 연동
-          - `todoTitle`은 연결된 To-do 제목을 반환하고 Soft Delete된 To-do도 삭제 이전 제목을 유지하며 연결된 To-do가 없으면 `null`을 반환합니다.
+          - `todoId`와 `todoTitle`은 연결된 To-do 정보를 반환하고 Soft Delete된 To-do도 삭제 이전 ID·제목을 유지하며 연결된 To-do가 없으면 모두 `null`을 반환합니다.
           - `endedAt`은 세션이 `COMPLETED` 또는 `STOPPED` 상태로 최종 전환된 시각(`focus_sessions.updated_at`)을 반환하며 날짜·시간은 UTC 기준 ISO 8601 형식입니다.
 
           ### 오류 코드
@@ -454,6 +466,7 @@ public interface FocusApiDocs {
                                 "totalFocusMinutes": 100,
                                 "totalPausedMinutes": 10,
                                 "totalBreakMinutes": 15,
+                                "todoId": 12,
                                 "todoTitle": "API 명세서 작성",
                                 "startedAt": "2026-10-06T01:00:00Z",
                                 "endedAt": "2026-10-06T03:05:00Z"

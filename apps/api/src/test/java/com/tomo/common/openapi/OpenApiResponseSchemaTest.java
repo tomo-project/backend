@@ -280,6 +280,73 @@ class OpenApiResponseSchemaTest {
           assertThat(activeSessionProperties.has("todoId")).isTrue();
           assertThat(activeSessionProperties.has("todoTitle")).isTrue();
           assertThat(activeSessionProperties.has("categoryName")).isTrue();
+
+          JsonNode listParams =
+              spec.path("paths")
+                  .path("/api/v1/focus-sessions/sessionList")
+                  .path("get")
+                  .path("parameters");
+          assertThat(listParams.toString()).contains("\"name\":\"todoId\"");
+          assertThat(listParams.toString()).contains("\"name\":\"period\"");
+
+          JsonNode list200Schema =
+              spec.path("paths")
+                  .path("/api/v1/focus-sessions/sessionList")
+                  .path("get")
+                  .path("responses")
+                  .path("200")
+                  .path("content")
+                  .path("application/json")
+                  .path("schema");
+          assertThat(list200Schema.path("$ref").asText())
+              .isEqualTo("#/components/schemas/CommonResponseFocusSessionListResponse");
+          JsonNode listItemProperties =
+              spec.path("components")
+                  .path("schemas")
+                  .path("FocusSessionItemResponse")
+                  .path("properties");
+          assertThat(listItemProperties.has("sessionId")).isTrue();
+          assertThat(listItemProperties.has("status")).isTrue();
+          assertThat(listItemProperties.has("focusMinutes")).isTrue();
+          assertThat(listItemProperties.has("breakMinutes")).isTrue();
+          assertThat(listItemProperties.has("repeatCount")).isTrue();
+          assertThat(listItemProperties.has("currentCount")).isTrue();
+          assertThat(listItemProperties.has("totalFocusMinutes")).isTrue();
+          assertThat(listItemProperties.has("todoTitle")).isTrue();
+          assertThat(listItemProperties.has("recordId")).isTrue();
+          assertThat(listItemProperties.has("reflection")).isTrue();
+          assertThat(listItemProperties.has("startedAt")).isTrue();
+          assertThat(listItemProperties.has("endedAt")).isTrue();
+
+          JsonNode detail200Schema =
+              spec.path("paths")
+                  .path("/api/v1/focus-sessions/sessionList/{sessionId}")
+                  .path("get")
+                  .path("responses")
+                  .path("200")
+                  .path("content")
+                  .path("application/json")
+                  .path("schema");
+          assertThat(detail200Schema.path("$ref").asText())
+              .isEqualTo("#/components/schemas/CommonResponseFocusSessionDetailResponse");
+          JsonNode detailProperties =
+              spec.path("components")
+                  .path("schemas")
+                  .path("FocusSessionDetailResponse")
+                  .path("properties");
+          assertThat(detailProperties.has("sessionId")).isTrue();
+          assertThat(detailProperties.has("status")).isTrue();
+          assertThat(detailProperties.has("focusMinutes")).isTrue();
+          assertThat(detailProperties.has("breakMinutes")).isTrue();
+          assertThat(detailProperties.has("repeatCount")).isTrue();
+          assertThat(detailProperties.has("currentCount")).isTrue();
+          assertThat(detailProperties.has("totalFocusMinutes")).isTrue();
+          assertThat(detailProperties.has("totalPausedMinutes")).isTrue();
+          assertThat(detailProperties.has("totalBreakMinutes")).isTrue();
+          assertThat(detailProperties.has("todoId")).isTrue();
+          assertThat(detailProperties.has("todoTitle")).isTrue();
+          assertThat(detailProperties.has("startedAt")).isTrue();
+          assertThat(detailProperties.has("endedAt")).isTrue();
         });
   }
 

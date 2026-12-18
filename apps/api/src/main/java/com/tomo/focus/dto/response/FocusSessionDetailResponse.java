@@ -18,6 +18,7 @@ import java.time.OffsetDateTime;
  * @param totalFocusMinutes 실제 총 집중시간(분, 연장 포함)
  * @param totalPausedMinutes 총 일시정지 시간(분)
  * @param totalBreakMinutes 실제 총 휴식시간(분)
+ * @param todoId 연결된 To-do ID (미연결 시 null)
  * @param todoTitle 연결된 To-do 제목 (미연결 시 null)
  * @param startedAt 집중 세션 시작 시각
  * @param endedAt 세션 종료 시각
@@ -63,6 +64,12 @@ public record FocusSessionDetailResponse(
             requiredMode = Schema.RequiredMode.REQUIRED)
         int totalBreakMinutes,
     @Schema(
+            description = "연결된 To-do ID (미연결 시 null)",
+            example = "12",
+            nullable = true,
+            requiredMode = Schema.RequiredMode.REQUIRED)
+        Long todoId,
+    @Schema(
             description = "연결된 To-do 제목 (미연결 시 null)",
             example = "API 명세서 작성",
             nullable = true,
@@ -96,6 +103,7 @@ public record FocusSessionDetailResponse(
         result.totalFocusMinutes(),
         result.totalPausedMinutes(),
         result.totalBreakMinutes(),
+        result.todoId(),
         result.todoTitle(),
         result.startedAt(),
         result.endedAt());

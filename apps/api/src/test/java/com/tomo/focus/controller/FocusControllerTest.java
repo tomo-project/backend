@@ -246,6 +246,7 @@ class FocusControllerTest {
                         25,
                         5,
                         4,
+                        4,
                         100,
                         "API 명세서 작성",
                         1L,
@@ -258,6 +259,7 @@ class FocusControllerTest {
                         25,
                         5,
                         4,
+                        1,
                         30,
                         null,
                         null,
@@ -288,6 +290,7 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.session[0].focusMinutes").value(25))
         .andExpect(jsonPath("$.data.session[0].breakMinutes").value(5))
         .andExpect(jsonPath("$.data.session[0].repeatCount").value(4))
+        .andExpect(jsonPath("$.data.session[0].currentCount").value(4))
         .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(100))
         .andExpect(jsonPath("$.data.session[0].todoTitle").value("API 명세서 작성"))
         .andExpect(jsonPath("$.data.session[0].recordId").value(1))
@@ -295,6 +298,7 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.session[0].startedAt").value("2026-10-13T01:00:00Z"))
         .andExpect(jsonPath("$.data.session[0].endedAt").value("2026-10-13T02:55:00Z"))
         .andExpect(jsonPath("$.data.session[1]", hasKey("todoTitle")))
+        .andExpect(jsonPath("$.data.session[1].currentCount").value(1))
         .andExpect(jsonPath("$.data.session[1].todoTitle").value(nullValue()))
         .andExpect(jsonPath("$.data.session[1]", hasKey("recordId")))
         .andExpect(jsonPath("$.data.session[1].recordId").value(nullValue()))
@@ -305,6 +309,53 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.totalElements").value(2))
         .andExpect(jsonPath("$.meta.requestId").exists())
         .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+    verify(focusFacade).getSessionList(expectedQuery);
+  }
+
+  @Test
+  @DisplayName("집중 세션 목록 조회 시 todoId만 전달하면 period 없이 해당 To-do의 세션을 조회한다")
+  void getsFocusSessionListByTodoIdWithoutPeriod() throws Exception {
+    // given
+    String token = accessToken();
+    FocusSessionListQuery expectedQuery =
+        new FocusSessionListQuery(USER_ID, null, null, 12L, 0, 10);
+    when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
+    when(focusFacade.getSessionList(expectedQuery))
+        .thenReturn(
+            new FocusSessionListResult(
+                List.of(
+                    new FocusSessionListItemResult(
+                        "session_01J9ABCDEF",
+                        FocusSessionStatus.COMPLETED,
+                        25,
+                        5,
+                        2,
+                        2,
+                        50,
+                        "디자인 컨셉 정리",
+                        null,
+                        null,
+                        OffsetDateTime.parse("2026-10-13T01:30:00Z"),
+                        OffsetDateTime.parse("2026-10-13T02:25:00Z"))),
+                0,
+                10,
+                1));
+
+    // when
+    ResultActions result =
+        mockMvc.perform(
+            get(PATH + "/sessionList")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .param("todoId", "12")
+                .param("page", "0")
+                .param("size", "10"));
+
+    // then
+    result
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.session.length()").value(1))
+        .andExpect(jsonPath("$.data.session[0].currentCount").value(2))
+        .andExpect(jsonPath("$.data.session[0].todoTitle").value("디자인 컨셉 정리"));
     verify(focusFacade).getSessionList(expectedQuery);
   }
 
@@ -418,6 +469,7 @@ class FocusControllerTest {
                 100,
                 10,
                 15,
+                12L,
                 "API 명세서 작성",
                 OffsetDateTime.parse("2026-10-06T01:00:00Z"),
                 OffsetDateTime.parse("2026-10-06T03:05:00Z")));
@@ -441,6 +493,7 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.totalFocusMinutes").value(100))
         .andExpect(jsonPath("$.data.totalPausedMinutes").value(10))
         .andExpect(jsonPath("$.data.totalBreakMinutes").value(15))
+        .andExpect(jsonPath("$.data.todoId").value(12))
         .andExpect(jsonPath("$.data.todoTitle").value("API 명세서 작성"))
         .andExpect(jsonPath("$.data.startedAt").value("2026-10-06T01:00:00Z"))
         .andExpect(jsonPath("$.data.endedAt").value("2026-10-06T03:05:00Z"))
@@ -468,6 +521,7 @@ class FocusControllerTest {
                 0,
                 0,
                 null,
+                null,
                 OffsetDateTime.parse("2026-10-06T01:00:00Z"),
                 OffsetDateTime.parse("2026-10-06T01:12:00Z")));
 
@@ -481,6 +535,8 @@ class FocusControllerTest {
     result
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.currentCount").value(0))
+        .andExpect(jsonPath("$.data", hasKey("todoId")))
+        .andExpect(jsonPath("$.data.todoId").value(nullValue()))
         .andExpect(jsonPath("$.data", hasKey("todoTitle")))
         .andExpect(jsonPath("$.data.todoTitle").value(nullValue()));
   }
