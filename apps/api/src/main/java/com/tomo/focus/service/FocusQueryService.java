@@ -191,10 +191,23 @@ public class FocusQueryService
                 endUtcExclusive,
                 PageRequest.of(resolvedPage, resolvedSize));
 
+    long completedCount =
+        sessionPage.getTotalElements() == 0
+            ? 0L
+            : query.todoId() == null
+                ? focusSessionRepository.countSessionsByStatusInPeriod(
+                    query.userId(), FocusSessionStatus.COMPLETED, startUtc, endUtcExclusive)
+                : focusSessionRepository.countSessionsByTodoIdAndStatus(
+                    query.userId(),
+                    FocusSessionStatus.COMPLETED,
+                    query.todoId(),
+                    startUtc,
+                    endUtcExclusive);
+
     List<FocusSession> sessions = sessionPage.getContent();
     if (sessions.isEmpty()) {
       return new FocusSessionSummaryPage(
-          List.of(), resolvedPage, resolvedSize, sessionPage.getTotalElements());
+          List.of(), resolvedPage, resolvedSize, sessionPage.getTotalElements(), completedCount);
     }
 
     List<String> sessionIds = sessions.stream().map(FocusSession::getId).toList();
@@ -234,7 +247,7 @@ public class FocusQueryService
               session.getUpdatedAt().atOffset(ZoneOffset.UTC)));
     }
     return new FocusSessionSummaryPage(
-        items, resolvedPage, resolvedSize, sessionPage.getTotalElements());
+        items, resolvedPage, resolvedSize, sessionPage.getTotalElements(), completedCount);
   }
 
   /**

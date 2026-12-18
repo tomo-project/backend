@@ -108,6 +108,51 @@ public interface FocusSessionRepository extends JpaRepository<FocusSession, Stri
       Pageable pageable);
 
   /**
+   * 사용자의 기간 내 지정한 상태의 집중 세션 수를 집계한다.
+   *
+   * @param userId 사용자 식별자
+   * @param status 집계할 세션 상태
+   * @param startUtc 조회 시작 시각(UTC, 포함)
+   * @param endUtcExclusive 조회 종료 시각(UTC, 미포함)
+   * @return 기간 내 지정한 상태의 집중 세션 수
+   */
+  @Query(
+      "select count(s) from FocusSession s "
+          + "where s.userId = :userId "
+          + "and s.status = :status "
+          + "and s.startedAt >= :startUtc "
+          + "and s.startedAt < :endUtcExclusive")
+  long countSessionsByStatusInPeriod(
+      @Param("userId") String userId,
+      @Param("status") FocusSessionStatus status,
+      @Param("startUtc") LocalDateTime startUtc,
+      @Param("endUtcExclusive") LocalDateTime endUtcExclusive);
+
+  /**
+   * 사용자의 특정 To-do에 연결된 지정한 상태의 집중 세션 수를 집계한다. 기간 경계가 null이면 전체 기간을 집계한다.
+   *
+   * @param userId 사용자 식별자
+   * @param status 집계할 세션 상태
+   * @param todoId 연결된 To-do ID
+   * @param startUtc 조회 시작 시각(UTC, 포함, 전체 기간 조회 시 null)
+   * @param endUtcExclusive 조회 종료 시각(UTC, 미포함, 전체 기간 조회 시 null)
+   * @return 조건에 맞는 지정한 상태의 집중 세션 수
+   */
+  @Query(
+      "select count(s) from FocusSession s "
+          + "where s.userId = :userId "
+          + "and s.status = :status "
+          + "and s.todoId = :todoId "
+          + "and (:startUtc is null or s.startedAt >= :startUtc) "
+          + "and (:endUtcExclusive is null or s.startedAt < :endUtcExclusive)")
+  long countSessionsByTodoIdAndStatus(
+      @Param("userId") String userId,
+      @Param("status") FocusSessionStatus status,
+      @Param("todoId") Long todoId,
+      @Param("startUtc") LocalDateTime startUtc,
+      @Param("endUtcExclusive") LocalDateTime endUtcExclusive);
+
+  /**
    * 집중 세션 ID 목록에 연결된 집중 회고 ID와 한 줄 회고 내용을 일괄 조회한다.
    *
    * @param sessionIds 집중 세션 ID 목록

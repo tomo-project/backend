@@ -15,6 +15,7 @@ import java.util.List;
  * @param page 현재 페이지 번호
  * @param size 페이지 크기
  * @param totalElements 전체 결과 수
+ * @param completedCount 조회 조건 내 완료(COMPLETED) 상태 세션 수
  */
 @Schema(description = "집중 세션 목록 조회 응답")
 public record FocusSessionListResponse(
@@ -25,7 +26,12 @@ public record FocusSessionListResponse(
     @Schema(description = "페이지 크기", example = "20", requiredMode = Schema.RequiredMode.REQUIRED)
         int size,
     @Schema(description = "전체 결과 수", example = "1", requiredMode = Schema.RequiredMode.REQUIRED)
-        long totalElements) {
+        long totalElements,
+    @Schema(
+            description = "조회 조건 내 완료(COMPLETED) 상태 집중 세션 수",
+            example = "1",
+            requiredMode = Schema.RequiredMode.REQUIRED)
+        long completedCount) {
 
   /**
    * 세션 목록을 방어적 복사하여 불변 응답으로 생성한다.
@@ -34,6 +40,7 @@ public record FocusSessionListResponse(
    * @param page 현재 페이지 번호
    * @param size 페이지 크기
    * @param totalElements 전체 결과 수
+   * @param completedCount 조회 조건 내 완료(COMPLETED) 상태 세션 수
    */
   public FocusSessionListResponse {
     session = List.copyOf(session);
@@ -49,7 +56,7 @@ public record FocusSessionListResponse(
     List<FocusSessionItemResponse> items =
         result.sessions().stream().map(FocusSessionItemResponse::from).toList();
     return new FocusSessionListResponse(
-        items, result.page(), result.size(), result.totalElements());
+        items, result.page(), result.size(), result.totalElements(), result.completedCount());
   }
 
   /**

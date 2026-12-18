@@ -296,7 +296,8 @@ class FocusFacadeTest {
                     startedAt.minusHours(1))),
             0,
             20,
-            2);
+            2,
+            1);
     when(focusQueryService.getSessionList(query)).thenReturn(summaryPage);
     when(todoFocusQueryService.findTodoTitlesByIds(USER_ID, List.of(10L)))
         .thenReturn(Map.of(10L, "API 명세서 작성"));
@@ -308,6 +309,7 @@ class FocusFacadeTest {
     assertThat(result.page()).isZero();
     assertThat(result.size()).isEqualTo(20);
     assertThat(result.totalElements()).isEqualTo(2);
+    assertThat(result.completedCount()).isEqualTo(1);
     assertThat(result.sessions()).hasSize(2);
     assertThat(result.sessions().get(0).currentCount()).isEqualTo(4);
     assertThat(result.sessions().get(0).todoTitle()).isEqualTo("API 명세서 작성");
@@ -328,7 +330,7 @@ class FocusFacadeTest {
         new FocusSessionListQuery(
             USER_ID, FocusSessionPeriod.DAY, LocalDate.of(2026, 10, 13), 0, 20);
     when(focusQueryService.getSessionList(query))
-        .thenReturn(new FocusSessionSummaryPage(List.of(), 0, 20, 0));
+        .thenReturn(new FocusSessionSummaryPage(List.of(), 0, 20, 0, 0));
 
     // when
     FocusSessionListResult result = focusFacade.getSessionList(query);

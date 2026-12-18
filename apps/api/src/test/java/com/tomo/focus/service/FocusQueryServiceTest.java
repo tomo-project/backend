@@ -353,6 +353,9 @@ class FocusQueryServiceTest {
     when(focusSessionRepository.findTerminalSessionsByTodoId(
             eq(USER_ID), eq(TERMINAL_STATUSES), eq(12L), eq(null), eq(null), eq(pageable)))
         .thenReturn(new PageImpl<>(List.of(session), pageable, 1));
+    when(focusSessionRepository.countSessionsByTodoIdAndStatus(
+            USER_ID, FocusSessionStatus.COMPLETED, 12L, null, null))
+        .thenReturn(0L);
     when(focusRoundRepository.findAllBySessionIdInOrderByRoundNoAsc(List.of("session_todo_12")))
         .thenReturn(List.of(completedRound1, completedRound2, interruptedRound3));
     when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(1L, 2L, 3L)))

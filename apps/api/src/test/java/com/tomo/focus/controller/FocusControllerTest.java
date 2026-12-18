@@ -268,7 +268,8 @@ class FocusControllerTest {
                         OffsetDateTime.parse("2026-10-12T01:30:00Z"))),
                 0,
                 20,
-                2));
+                2,
+                1));
 
     // when
     ResultActions result =
@@ -307,6 +308,7 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.page").value(0))
         .andExpect(jsonPath("$.data.size").value(20))
         .andExpect(jsonPath("$.data.totalElements").value(2))
+        .andExpect(jsonPath("$.data.completedCount").value(1))
         .andExpect(jsonPath("$.meta.requestId").exists())
         .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
     verify(focusFacade).getSessionList(expectedQuery);
@@ -339,6 +341,7 @@ class FocusControllerTest {
                         OffsetDateTime.parse("2026-10-13T02:25:00Z"))),
                 0,
                 10,
+                1,
                 1));
 
     // when
@@ -368,7 +371,7 @@ class FocusControllerTest {
         new FocusSessionListQuery(USER_ID, FocusSessionPeriod.DAY, null, null, null);
     when(loginSessionService.isValidAccessSession(USER_ID, LOGIN_SESSION_ID)).thenReturn(true);
     when(focusFacade.getSessionList(expectedQuery))
-        .thenReturn(new FocusSessionListResult(List.of(), 0, 20, 0));
+        .thenReturn(new FocusSessionListResult(List.of(), 0, 20, 0, 0));
 
     // when
     ResultActions result =
@@ -385,7 +388,8 @@ class FocusControllerTest {
         .andExpect(jsonPath("$.data.session.length()").value(0))
         .andExpect(jsonPath("$.data.page").value(0))
         .andExpect(jsonPath("$.data.size").value(20))
-        .andExpect(jsonPath("$.data.totalElements").value(0));
+        .andExpect(jsonPath("$.data.totalElements").value(0))
+        .andExpect(jsonPath("$.data.completedCount").value(0));
     verify(focusFacade).getSessionList(expectedQuery);
   }
 
