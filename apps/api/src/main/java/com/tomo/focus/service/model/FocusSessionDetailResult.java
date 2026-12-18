@@ -17,6 +17,7 @@ import java.time.OffsetDateTime;
  * @param totalBreakMinutes 실제 총 휴식시간(분)
  * @param todoId 연결된 To-do ID (없으면 null)
  * @param todoTitle 연결된 To-do 제목 (없으면 null)
+ * @param recordId 작성된 집중 회고 ID (없으면 null)
  * @param startedAt 집중 세션 시작 시각(UTC)
  * @param endedAt 세션 종료 시각(UTC)
  */
@@ -32,5 +33,6 @@ public record FocusSessionDetailResult(
     int totalBreakMinutes,
     Long todoId,
     String todoTitle,
+    Long recordId,
     OffsetDateTime startedAt,
     OffsetDateTime endedAt) {}

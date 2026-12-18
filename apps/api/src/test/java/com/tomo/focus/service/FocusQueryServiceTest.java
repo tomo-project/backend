@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -535,6 +536,12 @@ class FocusQueryServiceTest {
                 startedAt.plusMinutes(70).plusSeconds(59)));
     when(focusIntervalRepository.findAllByRoundIdInOrderByStartedAtAsc(List.of(10L, 11L)))
         .thenReturn(intervals);
+    FocusReflectionNoteProjection reflection = mock(FocusReflectionNoteProjection.class);
+    when(reflection.getSessionId()).thenReturn("session_01J9ABCDEF");
+    when(reflection.getRecordId()).thenReturn(7L);
+    when(reflection.getNote()).thenReturn("집중 완료");
+    when(focusSessionRepository.findReflectionNotesBySessionIds(List.of("session_01J9ABCDEF")))
+        .thenReturn(List.of(reflection));
 
     // when
     FocusSessionDetailSummary result = service.getSessionDetail(USER_ID, "session_01J9ABCDEF");
@@ -550,6 +557,7 @@ class FocusQueryServiceTest {
     assertThat(result.totalPausedMinutes()).isEqualTo(5);
     assertThat(result.totalBreakMinutes()).isEqualTo(5);
     assertThat(result.todoId()).isEqualTo(101L);
+    assertThat(result.recordId()).isEqualTo(7L);
     assertThat(result.startedAt()).isEqualTo(OffsetDateTime.of(startedAt, ZoneOffset.UTC));
     assertThat(result.endedAt()).isEqualTo(OffsetDateTime.of(completedAt, ZoneOffset.UTC));
   }
@@ -599,6 +607,8 @@ class FocusQueryServiceTest {
                     FocusIntervalKind.FOCUS,
                     startedAt.plusMinutes(30),
                     startedAt.plusMinutes(40))));
+    when(focusSessionRepository.findReflectionNotesBySessionIds(List.of("session_stopped_01")))
+        .thenReturn(List.of());
 
     // when
     FocusSessionDetailSummary result = service.getSessionDetail(USER_ID, "session_stopped_01");
@@ -611,6 +621,7 @@ class FocusQueryServiceTest {
     assertThat(result.totalPausedMinutes()).isZero();
     assertThat(result.totalBreakMinutes()).isEqualTo(5);
     assertThat(result.todoId()).isNull();
+    assertThat(result.recordId()).isNull();
   }
 
   @Test

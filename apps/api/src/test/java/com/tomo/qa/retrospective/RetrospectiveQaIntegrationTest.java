@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.tomo.common.auth.token.AccessTokenProvider;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.focus.entity.FocusInterval;
@@ -250,8 +251,22 @@ class RetrospectiveQaIntegrationTest {
 
     JsonNode completedDetailAfter = fetchSessionDetail(accountA, completedSessionIdA);
     JsonNode stoppedDetailAfter = fetchSessionDetail(accountA, stoppedSessionIdA);
-    assertThat(completedDetailAfter.path("data")).isEqualTo(completedDetailBefore.path("data"));
-    assertThat(stoppedDetailAfter.path("data")).isEqualTo(stoppedDetailBefore.path("data"));
+    assertThat(completedDetailBefore.path("data").path("recordId").isNull()).isTrue();
+    assertThat(stoppedDetailBefore.path("data").path("recordId").isNull()).isTrue();
+    assertThat(completedDetailAfter.path("data").path("recordId").asLong())
+        .isEqualTo(completedRecordId);
+    assertThat(stoppedDetailAfter.path("data").path("recordId").asLong())
+        .isEqualTo(stoppedRecordId);
+    JsonNode completedBeforeWithoutRecordId =
+        ((ObjectNode) completedDetailBefore.path("data").deepCopy()).without("recordId");
+    JsonNode completedAfterWithoutRecordId =
+        ((ObjectNode) completedDetailAfter.path("data").deepCopy()).without("recordId");
+    JsonNode stoppedBeforeWithoutRecordId =
+        ((ObjectNode) stoppedDetailBefore.path("data").deepCopy()).without("recordId");
+    JsonNode stoppedAfterWithoutRecordId =
+        ((ObjectNode) stoppedDetailAfter.path("data").deepCopy()).without("recordId");
+    assertThat(completedAfterWithoutRecordId).isEqualTo(completedBeforeWithoutRecordId);
+    assertThat(stoppedAfterWithoutRecordId).isEqualTo(stoppedBeforeWithoutRecordId);
     assertThat(fetchSessionRow(completedSessionIdA)).isEqualTo(completedRowBefore);
     assertThat(fetchSessionRow(stoppedSessionIdA)).isEqualTo(stoppedRowBefore);
     assertThat(fetchSessionRow(controlSessionIdB)).isEqualTo(controlRowBeforeB);

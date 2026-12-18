@@ -655,6 +655,7 @@ class FocusSessionPersistenceTest {
         FocusIntervalKind.PAUSE,
         startedAt.plusMinutes(40),
         startedAt.plusMinutes(45));
+    persistReflection("session_detail_stopped", "중단 회고", startedAt.plusMinutes(50));
 
     entityManager.persist(
         new FocusSession(
@@ -687,6 +688,7 @@ class FocusSessionPersistenceTest {
     assertThat(detail.totalPausedMinutes()).isEqualTo(5);
     assertThat(detail.totalBreakMinutes()).isEqualTo(5);
     assertThat(detail.todoId()).isEqualTo(todo.getId());
+    assertThat(detail.recordId()).isNotNull().isPositive();
     assertThat(detail.startedAt()).isEqualTo(OffsetDateTime.of(startedAt, ZoneOffset.UTC));
     assertThat(detail.endedAt()).isEqualTo(OffsetDateTime.of(stoppedAt, ZoneOffset.UTC));
     assertThat(activeThrown)

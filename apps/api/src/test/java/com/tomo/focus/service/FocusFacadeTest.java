@@ -382,6 +382,7 @@ class FocusFacadeTest {
                 10,
                 15,
                 10L,
+                1L,
                 startedAt,
                 endedAt));
     when(todoFocusQueryService.findTodoTitlesByIds(USER_ID, List.of(10L)))
@@ -396,7 +397,9 @@ class FocusFacadeTest {
     assertThat(result.totalFocusMinutes()).isEqualTo(100);
     assertThat(result.totalPausedMinutes()).isEqualTo(10);
     assertThat(result.totalBreakMinutes()).isEqualTo(15);
+    assertThat(result.todoId()).isEqualTo(10L);
     assertThat(result.todoTitle()).isEqualTo("API 명세서 작성");
+    assertThat(result.recordId()).isEqualTo(1L);
     verify(todoFocusQueryService).findTodoTitlesByIds(USER_ID, List.of(10L));
   }
 
@@ -419,6 +422,7 @@ class FocusFacadeTest {
                 0,
                 5,
                 null,
+                null,
                 startedAt,
                 endedAt));
 
@@ -426,7 +430,9 @@ class FocusFacadeTest {
     FocusSessionDetailResult result = focusFacade.getSessionDetail(USER_ID, "session_01J9ABCDEF");
 
     // then
+    assertThat(result.todoId()).isNull();
     assertThat(result.todoTitle()).isNull();
+    assertThat(result.recordId()).isNull();
     verifyNoInteractions(todoFocusQueryService);
   }
 

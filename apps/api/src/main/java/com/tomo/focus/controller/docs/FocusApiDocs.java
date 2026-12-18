@@ -430,6 +430,7 @@ public interface FocusApiDocs {
 
           ### 응답 및 프론트 연동
           - `todoId`와 `todoTitle`은 연결된 To-do 정보를 반환하고 Soft Delete된 To-do도 삭제 이전 ID·제목을 유지하며 연결된 To-do가 없으면 모두 `null`을 반환합니다.
+          - `recordId`는 세션에 작성된 집중 회고 ID를 반환하며 회고가 아직 작성되지 않았으면 `null`을 반환합니다.
           - `endedAt`은 세션이 `COMPLETED` 또는 `STOPPED` 상태로 최종 전환된 시각(`focus_sessions.updated_at`)을 반환하며 날짜·시간은 UTC 기준 ISO 8601 형식입니다.
 
           ### 오류 코드
@@ -468,6 +469,7 @@ public interface FocusApiDocs {
                                 "totalBreakMinutes": 15,
                                 "todoId": 12,
                                 "todoTitle": "API 명세서 작성",
+                                "recordId": 1,
                                 "startedAt": "2026-10-06T01:00:00Z",
                                 "endedAt": "2026-10-06T03:05:00Z"
                               },

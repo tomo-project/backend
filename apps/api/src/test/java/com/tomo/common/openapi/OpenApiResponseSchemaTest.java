@@ -345,6 +345,7 @@ class OpenApiResponseSchemaTest {
           assertThat(detailProperties.has("totalBreakMinutes")).isTrue();
           assertThat(detailProperties.has("todoId")).isTrue();
           assertThat(detailProperties.has("todoTitle")).isTrue();
+          assertThat(detailProperties.has("recordId")).isTrue();
           assertThat(detailProperties.has("startedAt")).isTrue();
           assertThat(detailProperties.has("endedAt")).isTrue();
         });

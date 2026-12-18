@@ -1947,6 +1947,8 @@ class FocusTimerQaIntegrationTest {
     // then
     JsonNode data =
         objectMapper.readTree(detailResult.getResponse().getContentAsString()).path("data");
+    assertThat(data.has("recordId")).isTrue();
+    assertThat(data.path("recordId").isNull()).isTrue();
     assertThat(Instant.parse(data.path("endedAt").asText()).toEpochMilli())
         .isEqualTo(toEpochMillis(sessionBeforeRead.get("updated_at")));
     assertThat(fetchSessionRow(sessionIdA)).isEqualTo(sessionBeforeRead);

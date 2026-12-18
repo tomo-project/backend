@@ -219,6 +219,7 @@ public class FocusFacade {
         summary.totalBreakMinutes(),
         summary.todoId(),
         todoTitle,
+        summary.recordId(),
         summary.startedAt(),
         summary.endedAt());
   }

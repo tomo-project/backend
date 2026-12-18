@@ -271,6 +271,7 @@ public class FocusQueryService
     int completedRoundCount =
         (int) rounds.stream().filter(round -> round.getFocusCompletedAt() != null).count();
     IntervalTotals totals = calculateIntervalTotals(intervals);
+    ReflectionSummary reflection = loadReflections(List.of(sessionId)).get(sessionId);
 
     return new FocusSessionDetailSummary(
         session.getId(),
@@ -283,6 +284,7 @@ public class FocusQueryService
         totals.pausedMinutes(),
         totals.breakMinutes(),
         session.getTodoId(),
+        reflection == null ? null : reflection.recordId(),
         session.getStartedAt().atOffset(ZoneOffset.UTC),
         session.getUpdatedAt().atOffset(ZoneOffset.UTC));
   }
