@@ -80,8 +80,8 @@ class FocusStatisticsControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.success").value(true))
         .andExpect(jsonPath("$.data.period").value("WEEK"))
-        .andExpect(jsonPath("$.data.range.startDate").value("2026-10-12"))
-        .andExpect(jsonPath("$.data.range.endDate").value("2026-10-18"))
+        .andExpect(jsonPath("$.data.range.startDate").value("2026-10-11"))
+        .andExpect(jsonPath("$.data.range.endDate").value("2026-10-17"))
         .andExpect(jsonPath("$.data.hasRecords").value(true))
         .andExpect(jsonPath("$.data.summary.focusSeconds").value(12600))
         .andExpect(jsonPath("$.data.summary.dailyAverageSeconds").value(1800))
@@ -90,10 +90,10 @@ class FocusStatisticsControllerTest {
         .andExpect(jsonPath("$.data.comparison.differenceSeconds").value(3600))
         .andExpect(jsonPath("$.data.chart.granularity").value("DAY"))
         .andExpect(jsonPath("$.data.chart.points.length()").value(7))
-        .andExpect(jsonPath("$.data.chart.points[1].key").value("2026-10-13"))
-        .andExpect(jsonPath("$.data.chart.points[1].label").value("화"))
-        .andExpect(jsonPath("$.data.chart.points[1].focusSeconds").value(5400))
-        .andExpect(jsonPath("$.data.chart.points[1].isCurrent").value(true))
+        .andExpect(jsonPath("$.data.chart.points[2].key").value("2026-10-13"))
+        .andExpect(jsonPath("$.data.chart.points[2].label").value("화"))
+        .andExpect(jsonPath("$.data.chart.points[2].focusSeconds").value(5400))
+        .andExpect(jsonPath("$.data.chart.points[2].isCurrent").value(true))
         .andExpect(jsonPath("$.meta.requestId").exists())
         .andExpect(jsonPath("$.meta.timestamp").exists());
     verify(focusQueryService)
@@ -455,8 +455,8 @@ class FocusStatisticsControllerTest {
   private static FocusStatisticsResult weeklyResult() {
     return new FocusStatisticsResult(
         FocusSessionPeriod.WEEK,
-        LocalDate.of(2026, 10, 12),
-        LocalDate.of(2026, 10, 18),
+        LocalDate.of(2026, 10, 11),
+        LocalDate.of(2026, 10, 17),
         true,
         12600,
         1800L,
@@ -465,13 +465,13 @@ class FocusStatisticsControllerTest {
         3600,
         Granularity.DAY,
         List.of(
+            new ChartPointResult("2026-10-11", "일", 0, false),
             new ChartPointResult("2026-10-12", "월", 7200, false),
             new ChartPointResult("2026-10-13", "화", 5400, true),
             new ChartPointResult("2026-10-14", "수", 0, false),
             new ChartPointResult("2026-10-15", "목", 0, false),
             new ChartPointResult("2026-10-16", "금", 0, false),
-            new ChartPointResult("2026-10-17", "토", 0, false),
-            new ChartPointResult("2026-10-18", "일", 0, false)));
+            new ChartPointResult("2026-10-17", "토", 0, false)));
   }
 
   @TestConfiguration(proxyBeanMethods = false)
