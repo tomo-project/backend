@@ -94,14 +94,14 @@ class FocusQueryServiceTest {
   }
 
   @Test
-  @DisplayName("WEEK 조회에서 일요일 기준일을 전달하면 해당 주 월요일~일요일(KST)을 UTC로 변환해 조회한다")
-  void resolvesIsoWeekBoundariesForSundayInKst() {
+  @DisplayName("WEEK 조회에서 토요일 기준일을 전달하면 해당 주 일요일~토요일(KST)을 UTC로 변환해 조회한다")
+  void resolvesWeekBoundariesForSaturdayInKst() {
     // given
-    LocalDate sunday = LocalDate.of(2026, 10, 18);
+    LocalDate saturday = LocalDate.of(2026, 10, 17);
     FocusSessionListQuery query =
-        new FocusSessionListQuery(USER_ID, FocusSessionPeriod.WEEK, sunday, 1, 10);
-    LocalDateTime expectedStartUtc = LocalDateTime.of(2026, 10, 11, 15, 0, 0);
-    LocalDateTime expectedEndUtc = LocalDateTime.of(2026, 10, 18, 15, 0, 0);
+        new FocusSessionListQuery(USER_ID, FocusSessionPeriod.WEEK, saturday, 1, 10);
+    LocalDateTime expectedStartUtc = LocalDateTime.of(2026, 10, 10, 15, 0, 0);
+    LocalDateTime expectedEndUtc = LocalDateTime.of(2026, 10, 17, 15, 0, 0);
     when(focusSessionRepository.findTerminalSessionsInPeriod(
             USER_ID, TERMINAL_STATUSES, expectedStartUtc, expectedEndUtc, PageRequest.of(1, 10)))
         .thenReturn(Page.empty(PageRequest.of(1, 10)));

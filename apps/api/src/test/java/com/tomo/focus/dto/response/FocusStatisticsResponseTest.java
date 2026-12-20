@@ -235,7 +235,7 @@ class FocusStatisticsResponseTest {
           assertThat(day).isEqualTo(start.plusDays(index));
           String label =
               "WEEK".equals(period)
-                  ? List.of("월", "화", "수", "목", "금", "토", "일").get(index)
+                  ? List.of("일", "월", "화", "수", "목", "금", "토").get(index)
                   : Integer.toString(day.getDayOfMonth());
           assertThat(point.path("label").asText()).isEqualTo(label);
           current = day.equals(now.toLocalDate());

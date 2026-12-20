@@ -103,7 +103,7 @@ class FocusStatisticsQaIntegrationTest {
   private static final ZoneId KST = ZoneId.of("Asia/Seoul");
   private static final LocalDate TODAY = LocalDate.of(2026, 10, 13);
   private static final Instant NOW = Instant.parse("2026-10-12T23:30:00Z");
-  private static final List<String> WEEK_LABELS = List.of("월", "화", "수", "목", "금", "토", "일");
+  private static final List<String> WEEK_LABELS = List.of("일", "월", "화", "수", "목", "금", "토");
 
   @Container
   @SuppressWarnings("resource")
@@ -172,7 +172,7 @@ class FocusStatisticsQaIntegrationTest {
   }
 
   @Test
-  @DisplayName("BE-28-1: 주간 통계는 월~일 7점과 본인의 순공시간 12600초·평균 1800초·직전 주·누적을 반환한다")
+  @DisplayName("BE-28-1: 주간 통계는 일~토 7점과 본인의 순공시간 12600초·평균 1800초·직전 주·누적을 반환한다")
   void be281ReturnsWeeklyStatistics() throws Exception {
     // given
     TestAccount account = createStatisticsFixture();
@@ -184,12 +184,12 @@ class FocusStatisticsQaIntegrationTest {
     assertStatistics(
         data,
         "WEEK",
-        TODAY.minusDays(1),
-        TODAY.plusDays(5),
+        TODAY.minusDays(2),
+        TODAY.plusDays(4),
         12600,
         9000,
         25200,
-        Map.of(0, 7200L, 1, 5400L));
+        Map.of(1, 7200L, 2, 5400L));
   }
 
   @Test
@@ -256,12 +256,12 @@ class FocusStatisticsQaIntegrationTest {
     assertStatistics(
         weekly,
         "WEEK",
-        TODAY.minusDays(1),
-        TODAY.plusDays(5),
+        TODAY.minusDays(2),
+        TODAY.plusDays(4),
         12600,
         9000,
         25200,
-        Map.of(0, 7200L, 1, 5400L));
+        Map.of(1, 7200L, 2, 5400L));
     assertStatistics(
         monthly,
         "MONTH",
@@ -544,7 +544,14 @@ class FocusStatisticsQaIntegrationTest {
     assertStatistics(before, "DAY", previous, previous, 20, 0, 20, Map.of(23, 20L));
     assertStatistics(after, "DAY", TODAY, TODAY, 160, 20, 180, Map.of(0, 160L));
     assertStatistics(
-        weekly, "WEEK", previous, TODAY.plusDays(5), 180, 0, 180, Map.of(0, 20L, 1, 160L));
+        weekly,
+        "WEEK",
+        TODAY.minusDays(2),
+        TODAY.plusDays(4),
+        180,
+        0,
+        180,
+        Map.of(1, 20L, 2, 160L));
     assertThat(intervalSeconds(sessionId, "FOCUS")).isEqualTo(180);
     assertThat(intervalSeconds(sessionId, "BREAK")).isEqualTo(60);
     assertThat(intervalSeconds(sessionId, "PAUSE")).isEqualTo(20);
@@ -552,13 +559,13 @@ class FocusStatisticsQaIntegrationTest {
   }
 
   @Test
-  @DisplayName("BE-EDGE-38: 일요일·월요일 및 연도 경계의 주간 통계는 월~일과 직전 주를 기준으로 집계한다")
+  @DisplayName("BE-EDGE-38: 토요일·일요일 및 연도 경계의 주간 통계는 일~토와 직전 주를 기준으로 집계한다")
   void beEdge38SplitsWeekAcrossYear() throws Exception {
     // given
     clock.set(Instant.parse("2027-01-04T00:00:00Z"));
     TestAccount accountA = createActiveAccount();
     TestAccount accountB = createActiveAccount();
-    LocalDate start = LocalDate.of(2026, 12, 28);
+    LocalDate start = LocalDate.of(2026, 12, 27);
     seedFocus(accountA, FocusSessionStatus.COMPLETED, kst(start.minusDays(7), 8, 0), 60);
     seedFocus(accountA, FocusSessionStatus.COMPLETED, kst(start.minusDays(1), 23, 50), 1200);
     seedFocus(accountA, FocusSessionStatus.STOPPED, kst(start.plusDays(3), 23, 50), 1200);
@@ -634,22 +641,22 @@ class FocusStatisticsQaIntegrationTest {
     // given
     TestAccount accountA = createActiveAccount();
     TestAccount accountB = createActiveAccount();
-    LocalDate monday = TODAY.minusDays(1);
-    seedFocus(accountA, FocusSessionStatus.COMPLETED, kst(monday.minusDays(7), 7, 0), 601);
-    seedFocus(accountA, FocusSessionStatus.STOPPED, kst(monday, 7, 0), 601);
-    seedFocus(accountB, FocusSessionStatus.COMPLETED, kst(monday, 7, 0), 900);
+    LocalDate sunday = TODAY.minusDays(2);
+    seedFocus(accountA, FocusSessionStatus.COMPLETED, kst(sunday.minusDays(7), 7, 0), 601);
+    seedFocus(accountA, FocusSessionStatus.STOPPED, kst(sunday, 7, 0), 601);
+    seedFocus(accountB, FocusSessionStatus.COMPLETED, kst(sunday, 7, 0), 900);
 
     // when
-    JsonNode first = requestStatistics(accountA, "WEEK", monday.minusDays(7));
+    JsonNode first = requestStatistics(accountA, "WEEK", sunday.minusDays(7));
     JsonNode equal = requestStatistics(accountA, "WEEK", TODAY);
-    JsonNode empty = requestStatistics(accountA, "WEEK", monday.plusDays(7));
+    JsonNode empty = requestStatistics(accountA, "WEEK", sunday.plusDays(7));
 
     // then
     assertStatistics(
-        first, "WEEK", monday.minusDays(7), monday.minusDays(1), 601, 0, 601, Map.of(0, 601L));
-    assertStatistics(equal, "WEEK", monday, monday.plusDays(6), 601, 601, 1202, Map.of(0, 601L));
+        first, "WEEK", sunday.minusDays(7), sunday.minusDays(1), 601, 0, 601, Map.of(0, 601L));
+    assertStatistics(equal, "WEEK", sunday, sunday.plusDays(6), 601, 601, 1202, Map.of(0, 601L));
     assertStatistics(
-        empty, "WEEK", monday.plusDays(7), monday.plusDays(13), 0, 601, 1202, Map.of());
+        empty, "WEEK", sunday.plusDays(7), sunday.plusDays(13), 0, 601, 1202, Map.of());
   }
 
   @Test
@@ -673,7 +680,7 @@ class FocusStatisticsQaIntegrationTest {
 
     // then
     assertStatistics(noDay, "DAY", TODAY, TODAY, 0, 0, 0, Map.of());
-    assertStatistics(noWeek, "WEEK", TODAY.minusDays(1), TODAY.plusDays(5), 0, 0, 0, Map.of());
+    assertStatistics(noWeek, "WEEK", TODAY.minusDays(2), TODAY.plusDays(4), 0, 0, 0, Map.of());
     assertStatistics(
         noMonth, "MONTH", TODAY.withDayOfMonth(1), TODAY.withDayOfMonth(31), 0, 0, 0, Map.of());
     assertStatistics(history, "DAY", date, date, 0, 60, 180, Map.of());
@@ -716,7 +723,7 @@ class FocusStatisticsQaIntegrationTest {
     // then
     assertStatistics(before, "DAY", previous, previous, 0, 0, 0, Map.of());
     assertStatistics(after, "DAY", TODAY, TODAY, 2, 0, 2, Map.of(0, 1L, 6, 1L));
-    assertStatistics(weekly, "WEEK", TODAY.minusDays(1), TODAY.plusDays(5), 2, 0, 2, Map.of(1, 2L));
+    assertStatistics(weekly, "WEEK", TODAY.minusDays(2), TODAY.plusDays(4), 2, 0, 2, Map.of(2, 2L));
   }
 
   @Test
@@ -742,7 +749,7 @@ class FocusStatisticsQaIntegrationTest {
     assertStatistics(today, "DAY", TODAY, TODAY, 0, 60, 60, Map.of());
     assertStatistics(futureDay, "DAY", TODAY.plusDays(1), TODAY.plusDays(1), 0, 0, 60, Map.of());
     assertStatistics(
-        week, "WEEK", TODAY.minusDays(1), TODAY.plusDays(5), 60, 0, 60, Map.of(0, 60L));
+        week, "WEEK", TODAY.minusDays(2), TODAY.plusDays(4), 60, 0, 60, Map.of(1, 60L));
     assertStatistics(
         month,
         "MONTH",
@@ -761,8 +768,8 @@ class FocusStatisticsQaIntegrationTest {
   @DisplayName("BE-EDGE-38: UTC와 한국 날짜의 일·주·월 경계가 다를 때 date 생략 조회는 한국 날짜를 기준으로 집계한다")
   void beEdge38DefaultsToKstAcrossWeekAndMonthBoundaries() throws Exception {
     // given
-    clock.set(Instant.parse("2026-05-31T23:30:00Z"));
-    LocalDate today = LocalDate.of(2026, 6, 1);
+    clock.set(Instant.parse("2026-10-31T23:30:00Z"));
+    LocalDate today = LocalDate.of(2026, 11, 1);
     LocalDate previous = today.minusDays(1);
     TestAccount accountA = createActiveAccount();
     TestAccount accountB = createActiveAccount();

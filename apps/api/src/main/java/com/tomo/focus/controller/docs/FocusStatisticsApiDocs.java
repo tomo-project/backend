@@ -43,7 +43,7 @@ public interface FocusStatisticsApiDocs {
           - 조회 기간과 직전 기간을 한국 시간으로 정한 뒤 UTC 조회 경계가 저장 가능한 연도 `1000~9999` 범위에 포함되는지 검증하며, 이 범위를 벗어나는 요청도 `400 INVALID_REQUEST`로 거부합니다.
 
           ### 처리 기준
-          - `DAY`는 기준일 00:00부터 다음 날 00:00 직전, `WEEK`는 기준일이 속한 월요일부터 일요일, `MONTH`는 해당 월의 1일부터 말일까지를 조회 기간으로 삼습니다.
+          - `DAY`는 기준일 00:00부터 다음 날 00:00 직전, `WEEK`는 기준일이 속한 일요일부터 토요일, `MONTH`는 해당 월의 1일부터 말일까지를 조회 기간으로 삼습니다.
           - `range.startDate`와 `range.endDate`는 모두 포함되는 한국 날짜이며 UTC로 저장된 원본을 한국 날짜 경계로 집계합니다.
           - 본인의 `COMPLETED`·`STOPPED` 세션에서 종료 시각이 확정된 `FOCUS` 구간만 포함하며 진행 중인 세션, 미종료 구간, 휴식과 일시정지는 제외합니다.
           - 세션이 시작된 날짜와 무관하게 실제 집중 시간 중 선택 기간에 해당하는 부분만 집계하며 자정·시간·월 경계를 넘는 집중 구간도 각 구간에 나누어 포함합니다.
@@ -58,8 +58,8 @@ public interface FocusStatisticsApiDocs {
           - `DAY`에는 `dailyAverageSeconds` 필드 자체가 생략되며 `null`이나 `0`으로 대신 반환하지 않습니다.
           - `differenceSeconds`는 현재 합계에서 직전 합계를 뺀 값이며 음수일 수 있습니다.
           - 선택 기간의 집계 결과가 0초이면 `200 OK`와 `hasRecords: false`를 반환하며 이전 기간이나 누적 합계는 과거 기록에 따라 0보다 클 수 있습니다.
-          - `DAY`는 `HOUR` 단위 24개, `WEEK`는 `DAY` 단위 월요일부터 일요일까지 7개, `MONTH`는 `DAY` 단위 28개에서 31개까지의 구간을 시간·날짜 오름차순으로 반환하며 미기록 구간도 생략하지 않고 0초로 채워 빈 통계에서도 구간 개수가 동일합니다.
-          - 시간별 `key`는 오프셋 없는 한국 로컬 ISO 8601 시각(예: `2026-10-13T09:00:00`), 날짜별 `key`는 `yyyy-MM-dd`이며 `label`은 일간 `00`부터 `23`까지, 주간 `월`부터 `일`까지, 월간 `1`부터 `31`까지의 일자 문자열입니다.
+          - `DAY`는 `HOUR` 단위 24개, `WEEK`는 `DAY` 단위 일요일부터 토요일까지 7개, `MONTH`는 `DAY` 단위 28개에서 31개까지의 구간을 시간·날짜 오름차순으로 반환하며 미기록 구간도 생략하지 않고 0초로 채워 빈 통계에서도 구간 개수가 동일합니다.
+          - 시간별 `key`는 오프셋 없는 한국 로컬 ISO 8601 시각(예: `2026-10-13T09:00:00`), 날짜별 `key`는 `yyyy-MM-dd`이며 `label`은 일간 `00`부터 `23`까지, 주간 `일`부터 `토`까지, 월간 `1`부터 `31`까지의 일자 문자열입니다.
           - `isCurrent`는 조회 기준일이 아닌 실제 현재 한국 날짜 또는 시간 구간을 표시하며 현재가 포함되지 않는 과거·미래 기간은 모두 `false`입니다.
           - 서버 내부 쿼리나 예외 메시지는 응답에 포함하지 않습니다.
 
@@ -138,7 +138,7 @@ public interface FocusStatisticsApiDocs {
                             """),
                   @ExampleObject(
                       name = "주간 통계",
-                      summary = "월~일 7개 구간, 전체 7일을 분모로 계산한 평균",
+                      summary = "일~토 7개 구간, 전체 7일을 분모로 계산한 평균",
                       value =
                           """
                             {
@@ -146,8 +146,8 @@ public interface FocusStatisticsApiDocs {
                               "data": {
                                 "period": "WEEK",
                                 "range": {
-                                  "startDate": "2026-10-12",
-                                  "endDate": "2026-10-18"
+                                  "startDate": "2026-10-11",
+                                  "endDate": "2026-10-17"
                                 },
                                 "hasRecords": true,
                                 "summary": {
@@ -162,13 +162,13 @@ public interface FocusStatisticsApiDocs {
                                 "chart": {
                                   "granularity": "DAY",
                                   "points": [
+                                    { "key": "2026-10-11", "label": "일", "focusSeconds": 0, "isCurrent": false },
                                     { "key": "2026-10-12", "label": "월", "focusSeconds": 7200, "isCurrent": false },
                                     { "key": "2026-10-13", "label": "화", "focusSeconds": 5400, "isCurrent": true },
                                     { "key": "2026-10-14", "label": "수", "focusSeconds": 0, "isCurrent": false },
                                     { "key": "2026-10-15", "label": "목", "focusSeconds": 0, "isCurrent": false },
                                     { "key": "2026-10-16", "label": "금", "focusSeconds": 0, "isCurrent": false },
-                                    { "key": "2026-10-17", "label": "토", "focusSeconds": 0, "isCurrent": false },
-                                    { "key": "2026-10-18", "label": "일", "focusSeconds": 0, "isCurrent": false }
+                                    { "key": "2026-10-17", "label": "토", "focusSeconds": 0, "isCurrent": false }
                                   ]
                                 }
                               },
@@ -252,8 +252,8 @@ public interface FocusStatisticsApiDocs {
                               "data": {
                                 "period": "WEEK",
                                 "range": {
-                                  "startDate": "2026-10-19",
-                                  "endDate": "2026-10-25"
+                                  "startDate": "2026-10-18",
+                                  "endDate": "2026-10-24"
                                 },
                                 "hasRecords": false,
                                 "summary": {
@@ -268,13 +268,13 @@ public interface FocusStatisticsApiDocs {
                                 "chart": {
                                   "granularity": "DAY",
                                   "points": [
+                                    { "key": "2026-10-18", "label": "일", "focusSeconds": 0, "isCurrent": false },
                                     { "key": "2026-10-19", "label": "월", "focusSeconds": 0, "isCurrent": false },
                                     { "key": "2026-10-20", "label": "화", "focusSeconds": 0, "isCurrent": false },
                                     { "key": "2026-10-21", "label": "수", "focusSeconds": 0, "isCurrent": false },
                                     { "key": "2026-10-22", "label": "목", "focusSeconds": 0, "isCurrent": false },
                                     { "key": "2026-10-23", "label": "금", "focusSeconds": 0, "isCurrent": false },
-                                    { "key": "2026-10-24", "label": "토", "focusSeconds": 0, "isCurrent": false },
-                                    { "key": "2026-10-25", "label": "일", "focusSeconds": 0, "isCurrent": false }
+                                    { "key": "2026-10-24", "label": "토", "focusSeconds": 0, "isCurrent": false }
                                   ]
                                 }
                               },

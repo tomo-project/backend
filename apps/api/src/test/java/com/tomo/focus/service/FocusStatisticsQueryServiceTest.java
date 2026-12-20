@@ -212,11 +212,11 @@ class FocusStatisticsQueryServiceTest {
   }
 
   @Test
-  @DisplayName("주간 조회는 연도 경계에서도 월요일부터 일요일까지와 직전 주를 사용한다")
+  @DisplayName("주간 조회는 연도 경계에서도 일요일부터 토요일까지와 직전 주를 사용한다")
   void normalizesWeekAcrossYearBoundaryAndDividesBySeven() {
     // given
-    LocalDateTime startUtc = LocalDateTime.of(2026, 12, 27, 15, 0);
-    LocalDateTime endUtc = LocalDateTime.of(2027, 1, 3, 15, 0);
+    LocalDateTime startUtc = LocalDateTime.of(2026, 12, 26, 15, 0);
+    LocalDateTime endUtc = LocalDateTime.of(2027, 1, 2, 15, 0);
     List<FocusIntervalStatisticsProjection> intervals =
         List.of(
             interval(startUtc, startUtc.plusHours(2)),
@@ -228,15 +228,15 @@ class FocusStatisticsQueryServiceTest {
         service.getFocusStatistics(USER_ID, FocusSessionPeriod.WEEK, LocalDate.of(2027, 1, 1));
 
     // then
-    assertThat(result.startDate()).isEqualTo(LocalDate.of(2026, 12, 28));
-    assertThat(result.endDate()).isEqualTo(LocalDate.of(2027, 1, 3));
+    assertThat(result.startDate()).isEqualTo(LocalDate.of(2026, 12, 27));
+    assertThat(result.endDate()).isEqualTo(LocalDate.of(2027, 1, 2));
     assertThat(result.granularity()).isEqualTo(Granularity.DAY);
     assertThat(result.points()).hasSize(7);
     assertThat(result.points())
         .extracting(ChartPointResult::label)
-        .containsExactly("월", "화", "수", "목", "금", "토", "일");
-    assertThat(result.points().getFirst().key()).isEqualTo("2026-12-28");
-    assertThat(result.points().getLast().key()).isEqualTo("2027-01-03");
+        .containsExactly("일", "월", "화", "수", "목", "금", "토");
+    assertThat(result.points().getFirst().key()).isEqualTo("2026-12-27");
+    assertThat(result.points().getLast().key()).isEqualTo("2027-01-02");
     assertThat(result.points()).noneMatch(ChartPointResult::isCurrent);
     assertThat(result.focusSeconds()).isEqualTo(10800);
     assertThat(result.dailyAverageSeconds()).isEqualTo(1542L);
@@ -251,8 +251,8 @@ class FocusStatisticsQueryServiceTest {
   @DisplayName("진행 중인 주도 미래 날짜를 포함한 7일로 평균을 나누고 한국 시간 오늘만 강조한다")
   void usesAllDatesOfCurrentWeekForAverage() {
     // given
-    LocalDateTime startUtc = LocalDateTime.of(2026, 10, 11, 15, 0);
-    LocalDateTime endUtc = LocalDateTime.of(2026, 10, 18, 15, 0);
+    LocalDateTime startUtc = LocalDateTime.of(2026, 10, 10, 15, 0);
+    LocalDateTime endUtc = LocalDateTime.of(2026, 10, 17, 15, 0);
     stubStatistics(
         startUtc.minusWeeks(1),
         startUtc,
@@ -269,7 +269,7 @@ class FocusStatisticsQueryServiceTest {
     assertThat(result.dailyAverageSeconds()).isEqualTo(514L);
     assertThat(result.points().stream().filter(ChartPointResult::isCurrent))
         .containsExactly(new ChartPointResult("2026-10-14", "수", 0, true));
-    assertThat(result.points().getLast().key()).isEqualTo("2026-10-18");
+    assertThat(result.points().getLast().key()).isEqualTo("2026-10-17");
   }
 
   @ParameterizedTest

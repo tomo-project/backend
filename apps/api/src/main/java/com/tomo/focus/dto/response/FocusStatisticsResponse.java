@@ -25,7 +25,7 @@ public record FocusStatisticsResponse(
                 """
                 적용한 조회 단위
                 - `DAY`: 일간
-                - `WEEK`: 월요일부터 일요일까지
+                - `WEEK`: 일요일부터 토요일까지
                 - `MONTH`: 해당 월 전체
                 """,
             example = "WEEK",
@@ -95,10 +95,10 @@ public record FocusStatisticsResponse(
                   """
                   기간 첫 날짜(포함)
                   - `DAY`: 기준일
-                  - `WEEK`: 기준일이 속한 주의 월요일
+                  - `WEEK`: 기준일이 속한 주의 일요일
                   - `MONTH`: 해당 월 1일
                   """,
-              example = "2026-10-12",
+              example = "2026-10-11",
               requiredMode = Schema.RequiredMode.REQUIRED)
           LocalDate startDate,
       @Schema(
@@ -106,10 +106,10 @@ public record FocusStatisticsResponse(
                   """
                   기간 마지막 날짜(포함)
                   - `DAY`: 기준일
-                  - `WEEK`: 일요일
+                  - `WEEK`: 토요일
                   - `MONTH`: 해당 월 말일
                   """,
-              example = "2026-10-18",
+              example = "2026-10-17",
               requiredMode = Schema.RequiredMode.REQUIRED)
           LocalDate endDate) {}
 
@@ -167,7 +167,7 @@ public record FocusStatisticsResponse(
               description =
                   """
                   직전 기간의 확정 순공시간 합계(초)
-                  - 직전 일·주(월요일~일요일)·월 전체 기간을 집계하며 기록이 없으면 `0`
+                  - 직전 일·주(일요일~토요일)·월 전체 기간을 집계하며 기록이 없으면 `0`
                   """,
               example = "9000",
               minimum = "0",
@@ -206,7 +206,7 @@ public record FocusStatisticsResponse(
               description =
                   """
                   시간·날짜 오름차순 구간 목록
-                  - `DAY` 24개, `WEEK` 월요일부터 일요일까지 7개, `MONTH` 해당 월의 전체 날짜 수에 따라 28개에서 31개
+                  - `DAY` 24개, `WEEK` 일요일부터 토요일까지 7개, `MONTH` 해당 월의 전체 날짜 수에 따라 28개에서 31개
                   - 미기록 구간도 `focusSeconds=0`으로 포함
                   """,
               requiredMode = Schema.RequiredMode.REQUIRED)
@@ -247,7 +247,7 @@ public record FocusStatisticsResponse(
                   """
                   축 표시값
                   - `DAY`: `00~23`
-                  - `WEEK`: `월`·`화`·`수`·`목`·`금`·`토`·`일`
+                  - `WEEK`: `일`·`월`·`화`·`수`·`목`·`금`·`토`
                   - `MONTH`: `1~31` 일자 문자열
                   """,
               example = "화",

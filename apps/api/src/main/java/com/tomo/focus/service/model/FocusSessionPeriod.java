@@ -4,7 +4,7 @@ package com.tomo.focus.service.model;
 public enum FocusSessionPeriod {
   /** 일간 조회. */
   DAY,
-  /** 주간 조회(월요일~일요일). */
+  /** 주간 조회(일요일~토요일). */
   WEEK,
   /** 월간 조회. */
   MONTH

@@ -230,7 +230,7 @@ public interface FocusApiDocs {
 
           ### 처리 기준
           - 종료된 상태(`COMPLETED`, `STOPPED`)의 본인 세션만 조회하며 진행 중인 활성 세션은 `GET /api/v1/focus-sessions/active`에서 조회합니다.
-          - 기간 경계는 한국 표준시(`Asia/Seoul`) 기준 `startedAt`으로 계산하며 `WEEK`는 기준일이 속한 월요일~일요일(ISO-8601)을 조회합니다.
+          - 기간 경계는 한국 표준시(`Asia/Seoul`) 기준 `startedAt`으로 계산하며 `WEEK`는 기준일이 속한 일요일~토요일을 조회합니다.
           - 정렬 순서는 최신 시작 시각 내림차순(`startedAt DESC`)입니다.
           - `currentCount`는 집중을 끝까지 완료한 뽀모도로 회차 수(`focus_completed_at`이 기록된 회차 수)를 반환하며 집중 도중 중단된 회차는 포함하지 않습니다.
           - `totalFocusMinutes`는 연장 집중을 포함한 닫힌 `FOCUS` 시간 구간의 합계를 분 단위로 내림 계산하며 `BREAK`와 `PAUSE`는 제외합니다.

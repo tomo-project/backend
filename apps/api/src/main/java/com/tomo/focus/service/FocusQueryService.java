@@ -512,7 +512,7 @@ public class FocusQueryService
   private LocalDate resolveStartDate(LocalDate baseDate, FocusSessionPeriod period) {
     return switch (period) {
       case DAY -> baseDate;
-      case WEEK -> baseDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+      case WEEK -> baseDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY));
       case MONTH -> baseDate.withDayOfMonth(1);
     };
   }

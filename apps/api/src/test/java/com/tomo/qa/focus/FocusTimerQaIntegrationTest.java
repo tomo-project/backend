@@ -2270,17 +2270,17 @@ class FocusTimerQaIntegrationTest {
 
   @Test
   @DisplayName(
-      "BE-24-1: 주간 목록 조회는 Asia/Seoul 월~일 기간 내 본인 종료 세션만 started_at DESC로 페이징 반환하고 회고·삭제 To-do·버림 순공을 대조한다")
+      "BE-24-1: 주간 목록 조회는 Asia/Seoul 일~토 기간 내 본인 종료 세션만 started_at DESC로 페이징 반환하고 회고·삭제 To-do·버림 순공을 대조한다")
   void listsOwnEndedSessionsForWeekWithOrderingPaginationReflectionAndDeletedTodo()
       throws Exception {
     // given
     TestAccount accountA = createActiveAccount();
     TestAccount accountB = createActiveAccount();
     long deletedTodoIdA = createTodo(accountA.userId(), "삭제된 주간 할 일");
-    long activeTodoIdA = createTodo(accountA.userId(), "월요일 시작 할 일");
+    long activeTodoIdA = createTodo(accountA.userId(), "일요일 시작 할 일");
     jdbcTemplate.update(
         "UPDATE todos SET deleted_at = ? WHERE todo_id = ?",
-        LocalDateTime.of(2026, 12, 6, 14, 50, 0),
+        LocalDateTime.of(2026, 12, 5, 14, 50, 0),
         deletedTodoIdA);
 
     String latestIdA =
@@ -2288,8 +2288,8 @@ class FocusTimerQaIntegrationTest {
             accountA.userId(),
             deletedTodoIdA,
             FocusSessionStatus.COMPLETED,
-            LocalDateTime.of(2026, 12, 6, 14, 30, 0),
-            LocalDateTime.of(2026, 12, 6, 14, 35, 0),
+            LocalDateTime.of(2026, 12, 5, 14, 30, 0),
+            LocalDateTime.of(2026, 12, 5, 14, 35, 0),
             179);
     long recordIdA = insertReflection(latestIdA, 5, "주말 마무리");
 
@@ -2306,16 +2306,16 @@ class FocusTimerQaIntegrationTest {
             accountA.userId(),
             activeTodoIdA,
             FocusSessionStatus.COMPLETED,
-            LocalDateTime.of(2026, 11, 29, 15, 0, 0),
-            LocalDateTime.of(2026, 11, 29, 15, 5, 0),
+            LocalDateTime.of(2026, 11, 28, 15, 0, 0),
+            LocalDateTime.of(2026, 11, 28, 15, 5, 0),
             60);
     String outOfWeekIdA =
         saveEndedSessionFixture(
             accountA.userId(),
             null,
             FocusSessionStatus.COMPLETED,
-            LocalDateTime.of(2026, 11, 29, 14, 59, 59),
-            LocalDateTime.of(2026, 11, 29, 15, 10, 0),
+            LocalDateTime.of(2026, 11, 28, 14, 59, 59),
+            LocalDateTime.of(2026, 11, 28, 15, 10, 0),
             300);
     String sessionIdB =
         saveEndedSessionFixture(
@@ -2350,7 +2350,7 @@ class FocusTimerQaIntegrationTest {
             .andExpect(jsonPath("$.data.session[0].todoTitle").value("삭제된 주간 할 일"))
             .andExpect(jsonPath("$.data.session[0].recordId").value(recordIdA))
             .andExpect(jsonPath("$.data.session[0].reflection").value("주말 마무리"))
-            .andExpect(jsonPath("$.data.session[0].endedAt").value("2026-12-06T14:35:00Z"))
+            .andExpect(jsonPath("$.data.session[0].endedAt").value("2026-12-05T14:35:00Z"))
             .andExpect(jsonPath("$.data.session[1].sessionId").value(middleIdA))
             .andExpect(jsonPath("$.data.session[1].status").value("STOPPED"))
             .andExpect(jsonPath("$.data.session[1].totalFocusMinutes").value(2))
@@ -2374,7 +2374,7 @@ class FocusTimerQaIntegrationTest {
             .andExpect(jsonPath("$.data.session.length()").value(1))
             .andExpect(jsonPath("$.data.session[0].sessionId").value(earliestIdA))
             .andExpect(jsonPath("$.data.session[0].currentCount").isNumber())
-            .andExpect(jsonPath("$.data.session[0].todoTitle").value("월요일 시작 할 일"))
+            .andExpect(jsonPath("$.data.session[0].todoTitle").value("일요일 시작 할 일"))
             .andExpect(jsonPath("$.data.session[0].totalFocusMinutes").value(1))
             .andReturn();
     mockMvc
@@ -2388,7 +2388,7 @@ class FocusTimerQaIntegrationTest {
         .andExpect(jsonPath("$.data.session.length()").value(1))
         .andExpect(jsonPath("$.data.session[0].sessionId").value(earliestIdA))
         .andExpect(jsonPath("$.data.session[0].currentCount").isNumber())
-        .andExpect(jsonPath("$.data.session[0].todoTitle").value("월요일 시작 할 일"));
+        .andExpect(jsonPath("$.data.session[0].todoTitle").value("일요일 시작 할 일"));
 
     // then
     JsonNode middleItem =
