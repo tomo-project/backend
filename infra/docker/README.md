@@ -89,6 +89,7 @@ sudo --preserve-env=API_IMAGE,API_ENV_FILE docker compose --env-file /etc/tomo/c
 - Compose 컨테이너 상태와 API 로그에서 기동 및 Flyway 적용 결과를 확인하고 운영 도메인의 HTTPS API 응답과 의존 서비스 연결을 검증한다.
 - 같은 Compose 명령에 `exec nginx wget -qO- http://api:8081/actuator/health`를 붙여 내부 헬스체크가 `UP`인지 확인한다.
 - IAP SSH 로컬 포워딩으로 VM의 `127.0.0.1:3000`에 연결하고 Grafana Explore에서 Prometheus를 선택해 `up{job="tomo-api"}` 값이 1인지 확인한다.
-- Grafana의 TOMO 운영 백엔드 대시보드에서 API 수집 상태와 HTTP 요청 지표를 확인하고 RabbitMQ 대상도 `UP`인지 확인한다.
+- Grafana의 TOMO 운영 백엔드 대시보드에서 기본 현황, JVM 메모리·GC, HikariCP, HTTP 요청률·응답 시간, 로그 발생률 및 RabbitMQ 지표를 확인한다.
+- 개별 로그 본문과 Request ID는 운영 VM의 journald에서 조회한다.
 - Grafana Explore에서 `jvm_memory_used_bytes`로 JVM 메모리를 보고 `sum(rate(http_server_requests_seconds_count[5m]))`로 HTTP 요청률을 조회한다.
 - 자동 배포의 헬스체크가 실패하면 직전 정상 릴리스의 이미지와 API 환경 파일로 복구하고 수동으로 이전 버전을 복구할 때는 DB 스키마 호환성을 확인한다.

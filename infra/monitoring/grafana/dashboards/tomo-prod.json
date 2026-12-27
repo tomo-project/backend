@@ -1,14 +1,241 @@
 {
   "uid": "tomo-prod",
   "title": "TOMO 운영 백엔드",
+  "description": "운영 Prometheus에서 Spring Boot JVM·HTTP·HikariCP·로그 발생률과 RabbitMQ 상태를 조회한다.",
+  "tags": [
+    "tomo",
+    "production"
+  ],
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "30s",
+  "graphTooltip": 1,
   "time": {
-    "from": "now-6h",
+    "from": "now-1h",
     "to": "now"
   },
+  "templating": {
+    "list": [
+      {
+        "name": "instance",
+        "label": "인스턴스",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "tomo-prometheus"
+        },
+        "definition": "label_values(jvm_info{job=\"tomo-api\",environment=\"prod\"}, instance)",
+        "query": {
+          "query": "label_values(jvm_info{job=\"tomo-api\",environment=\"prod\"}, instance)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      },
+      {
+        "name": "hikaricp",
+        "label": "DB 커넥션 풀",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "tomo-prometheus"
+        },
+        "definition": "label_values(hikaricp_connections{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}, pool)",
+        "query": {
+          "query": "label_values(hikaricp_connections{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}, pool)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      }
+    ]
+  },
   "panels": [
+    {
+      "id": 110,
+      "title": "기본 현황",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 52,
+      "title": "가동 시간",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "expr": "process_uptime_seconds{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 56,
+      "title": "시작 시각",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "expr": "process_start_time_seconds{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"} * 1000",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "title": "힙 메모리 사용률",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "expr": "100 * sum by (instance) (jvm_memory_used_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"heap\"}) / sum by (instance) (jvm_memory_max_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"heap\"} > 0)",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "title": "비힙 메모리 사용률",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "expr": "100 * sum by (instance) (jvm_memory_used_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"nonheap\"}) / sum by (instance) (jvm_memory_max_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"nonheap\"} > 0)",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
     {
       "id": 1,
       "title": "수집 상태",
@@ -19,51 +246,137 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 0,
-        "w": 12,
-        "h": 8
+        "y": 5,
+        "w": 8,
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
         }
       },
       "targets": [
         {
+          "expr": "up{job=~\"tomo-api|rabbitmq|prometheus\"}",
+          "legendFormat": "{{job}} · {{instance}}",
           "refId": "A",
-          "expr": "up{job=~\"tomo-api|rabbitmq|prometheus\"}"
+          "range": true
         }
       ]
     },
     {
-      "id": 2,
-      "title": "HTTP 요청률",
+      "id": 95,
+      "title": "CPU 사용률",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
         "uid": "tomo-prometheus"
       },
       "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 12,
-        "h": 8
+        "x": 8,
+        "y": 5,
+        "w": 8,
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps"
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
         }
       },
       "targets": [
         {
+          "expr": "system_cpu_usage{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "시스템 · {{instance}}",
           "refId": "A",
-          "expr": "sum(rate(http_server_requests_seconds_count[5m])) or vector(0)"
+          "range": true
+        },
+        {
+          "expr": "process_cpu_usage{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "프로세스 · {{instance}}",
+          "refId": "B",
+          "range": true
         }
       ]
     },
     {
-      "id": 3,
-      "title": "HTTP 5xx 비율",
+      "id": 96,
+      "title": "시스템 평균 부하",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 5,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "system_load_average_1m{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "1분 평균 · {{instance}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "expr": "system_cpu_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "CPU 코어 · {{instance}}",
+          "refId": "B",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 66,
+      "title": "프로세스 열린 파일 수",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -71,25 +384,41 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 12,
         "w": 12,
-        "h": 8
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percent"
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
         }
       },
       "targets": [
         {
+          "expr": "process_files_open_files{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "{{instance}}",
           "refId": "A",
-          "expr": "100 * (sum(rate(http_server_requests_seconds_count{status=~\"5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 1e-9)"
+          "range": true
         }
       ]
     },
     {
-      "id": 4,
-      "title": "JVM 힙 사용량",
+      "id": 68,
+      "title": "스레드 수",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -97,19 +426,813 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 8,
+        "y": 12,
         "w": 12,
-        "h": 8
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes"
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
         }
       },
       "targets": [
         {
+          "expr": "jvm_threads_daemon_threads{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "데몬 · {{instance}}",
           "refId": "A",
-          "expr": "sum(jvm_memory_used_bytes{area=\"heap\"})"
+          "range": true
+        },
+        {
+          "expr": "jvm_threads_live_threads{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "현재 · {{instance}}",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "expr": "jvm_threads_peak_threads{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}",
+          "legendFormat": "최대 · {{instance}}",
+          "refId": "C",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 111,
+      "title": "JVM 메모리",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 85,
+      "title": "힙 메모리 풀",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "jvm_memory_used_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"heap\"}",
+          "legendFormat": "사용량 · {{id}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "expr": "jvm_memory_committed_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"heap\"}",
+          "legendFormat": "확보량 · {{id}} · {{instance}}",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "expr": "jvm_memory_max_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"heap\"} > 0",
+          "legendFormat": "최대 용량 · {{id}} · {{instance}}",
+          "refId": "C",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 88,
+      "title": "비힙 메모리 풀",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "jvm_memory_used_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"nonheap\"}",
+          "legendFormat": "사용량 · {{id}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "expr": "jvm_memory_committed_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"nonheap\"}",
+          "legendFormat": "확보량 · {{id}} · {{instance}}",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "expr": "jvm_memory_max_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",area=\"nonheap\"} > 0",
+          "legendFormat": "최대 용량 · {{id}} · {{instance}}",
+          "refId": "C",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 82,
+      "title": "직접 버퍼",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "jvm_buffer_memory_used_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",id=\"direct\"}",
+          "legendFormat": "사용량 · {{instance}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "expr": "jvm_buffer_total_capacity_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",id=\"direct\"}",
+          "legendFormat": "전체 용량 · {{instance}}",
+          "refId": "B",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 83,
+      "title": "메모리 매핑 버퍼",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "jvm_buffer_memory_used_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",id=\"mapped\"}",
+          "legendFormat": "사용량 · {{instance}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "expr": "jvm_buffer_total_capacity_bytes{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",id=\"mapped\"}",
+          "legendFormat": "전체 용량 · {{instance}}",
+          "refId": "B",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 78,
+      "title": "메모리 할당·승격 속도",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(jvm_gc_memory_allocated_bytes_total{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}[$__rate_interval])",
+          "legendFormat": "할당 · {{instance}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "expr": "rate(jvm_gc_memory_promoted_bytes_total{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}[$__rate_interval])",
+          "legendFormat": "승격 · {{instance}}",
+          "refId": "B",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 112,
+      "title": "JVM 가비지 컬렉션",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 74,
+      "title": "초당 GC 횟수",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(jvm_gc_pause_seconds_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}[$__rate_interval])",
+          "legendFormat": "{{action}} · {{cause}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 76,
+      "title": "초당 GC 일시 정지 시간",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 42,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(jvm_gc_pause_seconds_sum{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\"}[$__rate_interval])",
+          "legendFormat": "{{action}} · {{cause}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 113,
+      "title": "DB 커넥션 풀 (HikariCP)",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 44,
+      "title": "DB 커넥션 수",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "expr": "hikaricp_connections{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}",
+          "legendFormat": "{{pool}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 46,
+      "title": "커넥션 타임아웃 누적 횟수",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 50,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "expr": "hikaricp_connections_timeout_total{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}",
+          "legendFormat": "{{pool}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "title": "DB 최대 커넥션 수",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 50,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "expr": "hikaricp_connections_max{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}",
+          "legendFormat": "{{pool}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "title": "DB 커넥션 상태",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 54,
+        "w": 24,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "hikaricp_connections_active{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}",
+          "legendFormat": "사용 중 · {{pool}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "expr": "hikaricp_connections_idle{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}",
+          "legendFormat": "유휴 · {{pool}} · {{instance}}",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "expr": "hikaricp_connections_pending{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}",
+          "legendFormat": "대기 중 · {{pool}} · {{instance}}",
+          "refId": "C",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "title": "평균 커넥션 생성 시간",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 61,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(hikaricp_connections_creation_seconds_sum{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}[$__rate_interval]) / (rate(hikaricp_connections_creation_seconds_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}[$__rate_interval]) > 0)",
+          "legendFormat": "{{pool}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "title": "평균 커넥션 사용 시간",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 61,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(hikaricp_connections_usage_seconds_sum{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}[$__rate_interval]) / (rate(hikaricp_connections_usage_seconds_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}[$__rate_interval]) > 0)",
+          "legendFormat": "{{pool}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "title": "평균 커넥션 획득 시간",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 61,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(hikaricp_connections_acquire_seconds_sum{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}[$__rate_interval]) / (rate(hikaricp_connections_acquire_seconds_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",pool=~\"${hikaricp:regex}\"}[$__rate_interval]) > 0)",
+          "legendFormat": "{{pool}} · {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 114,
+      "title": "HTTP 요청 통계",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 68,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 4,
+      "title": "초당 요청 수",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 69,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (method, status, uri) (rate(http_server_requests_seconds_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",uri!~\"/actuator(/.*)?\"}[$__rate_interval]))",
+          "legendFormat": "{{method}} [{{status}}] · {{uri}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "평균 응답 시간",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 69,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (method, status, uri) (rate(http_server_requests_seconds_sum{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",uri!~\"/actuator(/.*)?\"}[$__rate_interval])) / (sum by (method, status, uri) (rate(http_server_requests_seconds_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",uri!~\"/actuator(/.*)?\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{method}} [{{status}}] · {{uri}}",
+          "refId": "A",
+          "range": true
         }
       ]
     },
@@ -123,25 +1246,41 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 76,
         "w": 12,
-        "h": 8
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
           "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
         }
       },
       "targets": [
         {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",uri!~\"/actuator(/.*)?\"}[$__rate_interval])))",
+          "legendFormat": "p95",
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))"
+          "range": true
         }
       ]
     },
     {
-      "id": 6,
-      "title": "RabbitMQ 대기 메시지",
+      "id": 3,
+      "title": "HTTP 5xx 비율",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -149,19 +1288,355 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 76,
         "w": 12,
-        "h": 8
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
         }
       },
       "targets": [
         {
+          "expr": "100 * ((sum(rate(http_server_requests_seconds_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",uri!~\"/actuator(/.*)?\",status=~\"5..\"}[$__rate_interval])) or vector(0)) / (sum(rate(http_server_requests_seconds_count{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",uri!~\"/actuator(/.*)?\"}[$__rate_interval])) > 0))",
+          "legendFormat": "5xx",
           "refId": "A",
-          "expr": "sum(rabbitmq_queue_messages_ready)"
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 115,
+      "title": "로그 발생 통계",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 83,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 6,
+      "title": "정보 로그 발생률 (INFO)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 84,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(logback_events_total{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",level=\"info\"}[$__rate_interval])",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "오류 로그 발생률 (ERROR)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 84,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(logback_events_total{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",level=\"error\"}[$__rate_interval])",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "경고 로그 발생률 (WARN)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 91,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(logback_events_total{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",level=\"warn\"}[$__rate_interval])",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "디버그 로그 발생률 (DEBUG)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 91,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(logback_events_total{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",level=\"debug\"}[$__rate_interval])",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "추적 로그 발생률 (TRACE)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 91,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(logback_events_total{job=\"tomo-api\",environment=\"prod\",instance=~\"${instance:regex}\",level=\"trace\"}[$__rate_interval])",
+          "legendFormat": "{{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 116,
+      "title": "RabbitMQ",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 98,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "title": "RabbitMQ 대기 메시지",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 99,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(rabbitmq_queue_messages_ready{job=\"rabbitmq\"})",
+          "legendFormat": "대기 메시지",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "RabbitMQ 처리 중 메시지",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomo-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 99,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(rabbitmq_queue_messages_unacked{job=\"rabbitmq\"})",
+          "legendFormat": "처리 중",
+          "refId": "A",
+          "range": true
         }
       ]
     }
