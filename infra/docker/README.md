@@ -10,8 +10,8 @@ GCP Workload Identity Provider가 Environment 기반 OIDC subject를 검사하�
 **Prod CD**는 배포 파일을 IAP로 운영 VM에 전달하고 `docker image load`로 불러온 이미지의 ID를 확인한 뒤 Compose를 갱신하며 내부 헬스체크가 통과하면 배포를 완료한다.
 **Prod CD**는 `TOMO_ENV`를 SSH 표준 입력으로 전달하면서 운영 VM의 릴리스 디렉터리에 읽기·쓰기 권한이 배포 계정에만 있는 `api.env`를 생성한다.
 
-GitHub Environment에 `PROD_VM_PROJECT`, `PROD_VM_ZONE`, `PROD_VM_NAME`을 추가하고 배포 서비스 계정에 IAP 터널과 OS Login 권한을 부여한다.
-VM의 SSH 실행 계정에 Docker 실행 권한을 부여하고 Compose에서 사용하는 공개 서비스 이미지를 내려받을 수 있는지 확인한다.
+GitHub Environment에 `PROD_VM_PROJECT`, `PROD_VM_ZONE`, `PROD_VM_NAME`을 추가하고 배포 서비스 계정에 운영 VM의 IAP 터널 및 OS Admin Login 권한을 부여한다.
+배포 스크립트는 `sudo -n`으로 Docker를 실행하고 root 전용 Compose 환경 파일을 읽으면서 공개 서비스 이미지를 내려받는다.
 수동 실행이 필요하면 `main`에서 **Prod CD**를 실행하고 실행 요약에서 배포 이미지 태그와 ID를 확인한다.
 
 ## VM 설정
@@ -19,7 +19,9 @@ VM의 SSH 실행 계정에 Docker 실행 권한을 부여하고 Compose에서 �
 운영 VM에서 저장소 구조를 유지하면서 `infra/docker`로 이동하고 `docker compose version`과 `uname -m`으로 Compose 설치 및 CPU 아키텍처를 확인한다.
 
 - [환경 파일 예시](compose.env.example)를 `/etc/tomo/compose.env`로 복사하고 각 경로를 절대 경로로 지정하면서 Redis와 RabbitMQ 비밀번호를 채운다.
-- 운영 도메인의 DNS를 VM에 연결하고 `TLS_DIR`에 `fullchain.pem`과 `privkey.pem`을 준비한 뒤 인증서 갱신 시 Nginx 설정을 다시 읽도록 갱신 절차에 연결한다.
+- `tomodoro.p-e.kr`의 A 레코드를 운영 VM에 연결하고 Certbot으로 발급한 `fullchain.pem`과 `privkey.pem`을 `TLS_DIR`에 배치한다.
+- Certbot은 Nginx가 실행 중이면 `/var/www/tomo-acme`의 HTTP 챌린지로 인증서를 갱신하고 배포 훅에서 인증서 파일을 갱신한 뒤 Nginx를 다시 읽는다.
+- Firebase를 사용하면 VM의 API 비밀 파일 디렉터리에 서비스 계정 JSON을 두고 `TOMO_ENV`에 `FIREBASE_PROJECT_ID=tomo-dev-961e1`과 `GOOGLE_APPLICATION_CREDENTIALS=/run/tomo/firebase-service-account.json`을 설정한다.
 - `REDIS_AUTH_FILE`에 `requirepass`와 `REDIS_PASSWORD`와 같은 비밀번호를 기록하고 Redis 실행 계정에 읽기 권한을 부여한다.
 - `TOMO_ENV`의 `MANAGEMENT_PROMETHEUS_PASSWORD`와 `METRICS_PASSWORD_FILE`의 값을 일치시키고 호스트의 비밀 파일에는 각 컨테이너 실행 계정에 필요한 읽기 권한을 부여한다.
 
@@ -77,9 +79,9 @@ gcloud compute ssh VM_NAME --project=PROJECT_ID --zone=ZONE --tunnel-through-iap
 ```sh
 export API_IMAGE="$(cat ../../image)"
 export API_ENV_FILE="$(realpath ../../api.env)"
-docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml config --quiet
-docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml up -d --pull never
-docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml ps
+sudo --preserve-env=API_IMAGE,API_ENV_FILE docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml config --quiet
+sudo --preserve-env=API_IMAGE,API_ENV_FILE docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml up -d --pull never
+sudo --preserve-env=API_IMAGE,API_ENV_FILE docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml ps
 ```
 
 ## 배포 검증 및 복구

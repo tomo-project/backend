@@ -12,10 +12,13 @@ previous=$(readlink -f "$current" || true)
 compose() {
   local dir=$1
   shift
+  local image
+  image=$(cat "$dir/image")
+  local -a compose_env=("API_IMAGE=$image")
   if [[ -f "$dir/api.env" ]]; then
-    local -x API_ENV_FILE="$dir/api.env"
+    compose_env+=("API_ENV_FILE=$dir/api.env")
   fi
-  API_IMAGE=$(cat "$dir/image") docker compose \
+  sudo -n env "${compose_env[@]}" docker compose \
     --env-file /etc/tomo/compose.env -f "$dir/infra/docker/compose.prod.yaml" "$@"
 }
 
@@ -33,9 +36,9 @@ wait_healthy() {
 
 test -s "$release/api.env"
 compose "$release" config --quiet
-docker image load --input "$release/api-image.tar"
+sudo -n docker image load --input "$release/api-image.tar"
 image=$(cat "$release/image")
-test "$(docker image inspect "$image" --format '{{.Id}}')" = "$(cat "$release/image-id")"
+test "$(sudo -n docker image inspect "$image" --format '{{.Id}}')" = "$(cat "$release/image-id")"
 rm -f -- "$release/api-image.tar"
 compose "$release" pull nginx redis rabbitmq prometheus grafana
 if compose "$release" up -d --pull never && wait_healthy "$release"; then
