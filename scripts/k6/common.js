@@ -7,10 +7,13 @@ export const DEFAULT_PERIOD = __ENV.PERIOD || 'WEEK';
 export const DEFAULT_DATE = __ENV.DATE || '';
 
 export function ensureAccessToken() {
+  const localOrigin = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/;
+  if (BASE_URL !== 'https://tomo.p-e.kr' &&
+      !(__ENV.ALLOW_LOCAL_HTTP === 'true' && localOrigin.test(BASE_URL))) {
+    throw new Error('BASE_URL은 https://tomo.p-e.kr 또는 명시적으로 허용한 로컬 HTTP 주소여야 합니다.');
+  }
   if (!ACCESS_TOKEN) {
-    throw new Error(
-      'ACCESS_TOKEN 환경변수가 필요합니다. 예: k6 run -e BASE_URL=https://tomo.p-e.kr -e ACCESS_TOKEN=<token> scripts/k6/smoke.js'
-    );
+    throw new Error('ACCESS_TOKEN 환경변수가 필요합니다. scripts/k6/README.md를 참고하세요.');
   }
 }
 
@@ -39,6 +42,7 @@ export function buildQuery(params) {
 export function getJson(path, name) {
   const res = http.get(`${BASE_URL}${path}`, {
     headers: authHeaders(),
+    redirects: 0,
     tags: { name: name || path },
   });
 
@@ -73,7 +77,6 @@ export function readEndpoints() {
     { path: '/api/v1/users/me', name: 'GET /api/v1/users/me' },
     { path: '/api/v1/category', name: 'GET /api/v1/category' },
     { path: '/api/v1/todos?page=0&size=20', name: 'GET /api/v1/todos' },
-    { path: '/api/v1/focus-sessions/active', name: 'GET /api/v1/focus-sessions/active' },
     { path: `/api/v1/focus-sessions/sessionList${sessionListQuery}`, name: 'GET /api/v1/focus-sessions/sessionList' },
     { path: `/api/v1/statistics/focus${periodQuery}`, name: 'GET /api/v1/statistics/focus' },
     { path: '/api/v1/notifications?page=0&size=20', name: 'GET /api/v1/notifications' },

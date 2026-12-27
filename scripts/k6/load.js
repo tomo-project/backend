@@ -10,6 +10,7 @@ export const options = {
     { duration: __ENV.RAMP_DOWN || '1m', target: 0 },
   ],
   thresholds: {
+    checks: ['rate==1'],
     http_req_failed: ['rate<0.01'],
     http_req_duration: ['p(95)<500', 'p(99)<1000'],
   },

@@ -5,6 +5,7 @@ export const options = {
   vus: Number(__ENV.VUS || 1),
   duration: __ENV.DURATION || '15s',
   thresholds: {
+    checks: ['rate==1'],
     http_req_failed: ['rate<0.01'],
     http_req_duration: ['p(95)<1000'],
   },
