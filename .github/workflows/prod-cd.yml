@@ -24,11 +24,10 @@ jobs:
        (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
-    environment: backend-prod
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      API_REPOSITORY: ${{ vars.PROD_API_REPOSITORY }}
       API_PLATFORM: ${{ vars.PROD_API_PLATFORM }}
       TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
@@ -64,40 +63,37 @@ jobs:
           bash gradlew --no-daemon :apps:api:bootJar
           mkdir -p build/prod-image
           install -m 644 apps/api/build/libs/tomo-service.jar build/prod-image/app.jar
+      - name: 🐳 Docker Buildx 준비
+        uses: docker/setup-buildx-action@v3
+      - name: 📦 운영 이미지 빌드 및 배포 파일 구성
+        run: |
+          : "${API_PLATFORM:?Set PROD_API_PLATFORM}"
+          image="tomo-api:${TARGET_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx build --platform "$API_PLATFORM" --load \
+            --tag "$image" --file infra/docker/Dockerfile build/prod-image
+          staging=$(mktemp -d)
+          mkdir -p "$staging/infra/docker" "$staging/infra/monitoring"
+          cp infra/docker/{compose.prod.yaml,nginx.prod.conf,redis.prod.conf,rabbitmq.prod.conf,rabbitmq.enabled_plugins,deploy-prod.sh} "$staging/infra/docker/"
+          cp -R infra/monitoring/{prometheus,grafana} "$staging/infra/monitoring/"
+          printf '%s\n' "$image" > "$staging/image"
+          docker image inspect "$image" --format '{{.Id}}' > "$staging/image-id"
+          docker image save --output "$staging/api-image.tar" "$image"
+          tar -C "$staging" -czf "$staging/release.tar.gz" infra image image-id api-image.tar
+          printf 'RELEASE_DIR=%s\n' "$staging" >> "$GITHUB_ENV"
       - name: 🔑 Google Cloud 인증
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.PROD_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.PROD_IMAGE_SERVICE_ACCOUNT }}
-          token_format: access_token
-        id: auth
-      - name: 🔐 Artifact Registry 로그인
-        env:
-          REGISTRY_TOKEN: ${{ steps.auth.outputs.access_token }}
-        run: |
-          : "${API_REPOSITORY:?Set PROD_API_REPOSITORY}"
-          : "${API_PLATFORM:?Set PROD_API_PLATFORM}"
-          printf '%s' "$REGISTRY_TOKEN" | docker login "${API_REPOSITORY%%/*}" --username oauth2accesstoken --password-stdin
-      - name: 🐳 Docker Buildx 준비
-        uses: docker/setup-buildx-action@v3
-      - name: 📤 운영 이미지 빌드 및 게시
-        uses: docker/build-push-action@v6
-        id: image
-        with:
-          context: build/prod-image
-          file: infra/docker/Dockerfile
-          platforms: ${{ env.API_PLATFORM }}
-          push: true
-          tags: ${{ env.API_REPOSITORY }}:${{ env.TARGET_SHA }}
+          service_account: ${{ vars.PROD_DEPLOY_SERVICE_ACCOUNT }}
       - name: ⚙️ Google Cloud CLI 준비
         uses: google-github-actions/setup-gcloud@v2
       - name: 🚀 IAP 배포 및 헬스체크
         env:
-          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
           VM_NAME: ${{ vars.PROD_VM_NAME }}
           VM_ZONE: ${{ vars.PROD_VM_ZONE }}
           VM_PROJECT: ${{ vars.PROD_VM_PROJECT }}
           GH_TOKEN: ${{ github.token }}
+          TOMO_ENV: ${{ secrets.TOMO_ENV }}
         run: |
           latest_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [[ "$TARGET_SHA" != "$latest_sha" ]]; then
@@ -105,18 +101,12 @@ jobs:
             exit 0
           fi
           : "${VM_NAME:?Set PROD_VM_NAME}" "${VM_ZONE:?Set PROD_VM_ZONE}" "${VM_PROJECT:?Set PROD_VM_PROJECT}"
+          : "${TOMO_ENV:?Set TOMO_ENV in production}"
           remote_dir=".local/share/tomo/releases/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          staging=$(mktemp -d)
-          mkdir -p "$staging/infra/docker" "$staging/infra/monitoring"
-          cp infra/docker/{compose.prod.yaml,nginx.prod.conf,redis.prod.conf,rabbitmq.prod.conf,rabbitmq.enabled_plugins,deploy-prod.sh} "$staging/infra/docker/"
-          cp -R infra/monitoring/{prometheus,grafana} "$staging/infra/monitoring/"
-          printf '%s@%s\n' "$API_REPOSITORY" "$IMAGE_DIGEST" > "$staging/image"
-          tar -C "$staging" -czf "$staging/release.tar.gz" infra image
           iap=(--project "$VM_PROJECT" --zone "$VM_ZONE" --tunnel-through-iap --quiet)
-          gcloud compute ssh "$VM_NAME" "${iap[@]}" --command="mkdir -p '$remote_dir'"
-          gcloud compute scp "$staging/release.tar.gz" "$VM_NAME:$remote_dir/" "${iap[@]}"
-          gcloud compute ssh "$VM_NAME" "${iap[@]}" --command="tar -xzf '$remote_dir/release.tar.gz' -C '$remote_dir' && bash '$remote_dir/infra/docker/deploy-prod.sh'"
-      - name: 📝 게시한 이미지 기록
-        env:
-          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
-        run: printf '\x60%s@%s\x60\n' "$API_REPOSITORY" "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          gcloud compute ssh "$VM_NAME" "${iap[@]}" --command="umask 077 && mkdir -p '$remote_dir' && chmod 700 '$remote_dir'"
+          gcloud compute scp "$RELEASE_DIR/release.tar.gz" "$VM_NAME:$remote_dir/" "${iap[@]}"
+          printf '%s\n' "$TOMO_ENV" | gcloud compute ssh "$VM_NAME" "${iap[@]}" --ssh-flag=-T --command="umask 077 && cat > '$remote_dir/api.env'"
+          gcloud compute ssh "$VM_NAME" "${iap[@]}" --command="tar -xzf '$remote_dir/release.tar.gz' -C '$remote_dir' && rm -f '$remote_dir/release.tar.gz' && bash '$remote_dir/infra/docker/deploy-prod.sh'"
+          printf '배포 이미지: `%s`\n\n이미지 ID: `%s`\n' \
+            "$(cat "$RELEASE_DIR/image")" "$(cat "$RELEASE_DIR/image-id")" >> "$GITHUB_STEP_SUMMARY"

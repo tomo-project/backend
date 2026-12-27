@@ -2,15 +2,17 @@
 
 ## 자동 배포
 
-GitHub의 `backend-prod` Environment에 `PROD_API_REPOSITORY`와 `PROD_API_PLATFORM`을 설정하고 `PROD_WORKLOAD_IDENTITY_PROVIDER`와 `PROD_IMAGE_SERVICE_ACCOUNT`를 등록한다.
-서비스 계정에는 대상 Artifact Registry 저장소의 쓰기 권한을 부여하고 VM에는 읽기 권한과 레지스트리 인증을 구성한다.
+GitHub의 `production` Environment에 VM의 CPU 아키텍처에 맞는 `PROD_API_PLATFORM`을 설정하고 `PROD_WORKLOAD_IDENTITY_PROVIDER`와 `PROD_DEPLOY_SERVICE_ACCOUNT`를 등록한다.
+GCP Workload Identity Provider가 Environment 기반 OIDC subject를 검사하면 백엔드 저장소의 `repo:tomo-project/backend:environment:production`을 허용하도록 구성한다.
+같은 Environment의 `TOMO_ENV` Secret에 [운영 프로필](../../apps/api/src/main/resources/application-prod.yaml)의 DB 연결, OAuth, JWT 설정을 여러 줄의 `KEY=VALUE` 형식으로 등록하고 DB 신뢰 저장소는 컨테이너의 `/run/tomo` 아래 파일을 가리키도록 설정한다.
 
-`main`에 머지한 커밋의 CI가 성공하면 **Prod CD**가 검증된 JAR로 이미지를 빌드하고 Artifact Registry에 게시한다.
-**Prod CD**는 게시한 이미지 digest와 Compose 설정을 IAP를 통해 운영 VM에 전달하고 내부 헬스체크가 통과하면 배포를 완료한다.
+`main`에 머지한 커밋의 CI가 성공하면 **Prod CD**가 검증된 JAR로 운영 이미지를 빌드하고 `docker image save`로 Compose 설정과 함께 전송할 배포 파일을 만든다.
+**Prod CD**는 배포 파일을 IAP로 운영 VM에 전달하고 `docker image load`로 불러온 이미지의 ID를 확인한 뒤 Compose를 갱신하며 내부 헬스체크가 통과하면 배포를 완료한다.
+**Prod CD**는 `TOMO_ENV`를 SSH 표준 입력으로 전달하면서 운영 VM의 릴리스 디렉터리에 읽기·쓰기 권한이 배포 계정에만 있는 `api.env`를 생성한다.
 
-GitHub Environment에 PROD_VM_PROJECT, PROD_VM_ZONE, PROD_VM_NAME을 추가하고 배포 서비스 계정에 IAP 터널 및 VM SSH 접근 권한을 부여한다.
-VM의 SSH 실행 계정에 Docker 실행 권한을 부여하고 레지스트리에서 이미지를 내려받을 수 있도록 인증을 설정한다.
-수동 실행이 필요하면 main에서 **Prod CD**를 실행하고 실행 요약에서 배포 이미지 digest를 확인한다.
+GitHub Environment에 `PROD_VM_PROJECT`, `PROD_VM_ZONE`, `PROD_VM_NAME`을 추가하고 배포 서비스 계정에 IAP 터널과 OS Login 권한을 부여한다.
+VM의 SSH 실행 계정에 Docker 실행 권한을 부여하고 Compose에서 사용하는 공개 서비스 이미지를 내려받을 수 있는지 확인한다.
+수동 실행이 필요하면 `main`에서 **Prod CD**를 실행하고 실행 요약에서 배포 이미지 태그와 ID를 확인한다.
 
 ## VM 설정
 
@@ -19,8 +21,7 @@ VM의 SSH 실행 계정에 Docker 실행 권한을 부여하고 레지스트리�
 - [환경 파일 예시](compose.env.example)를 `/etc/tomo/compose.env`로 복사하고 각 경로를 절대 경로로 지정하면서 Redis와 RabbitMQ 비밀번호를 채운다.
 - 운영 도메인의 DNS를 VM에 연결하고 `TLS_DIR`에 `fullchain.pem`과 `privkey.pem`을 준비한 뒤 인증서 갱신 시 Nginx 설정을 다시 읽도록 갱신 절차에 연결한다.
 - `REDIS_AUTH_FILE`에 `requirepass`와 `REDIS_PASSWORD`와 같은 비밀번호를 기록하고 Redis 실행 계정에 읽기 권한을 부여한다.
-- `API_ENV_FILE`이 가리키는 저장소 외부 파일에 [운영 프로필](../../apps/api/src/main/resources/application-prod.yaml)의 DB 연결, OAuth, JWT 설정을 넣고 DB 신뢰 저장소는 컨테이너의 `/run/tomo` 아래 파일을 가리키도록 설정한다.
-- `API_ENV_FILE`의 `MANAGEMENT_PROMETHEUS_PASSWORD`와 `METRICS_PASSWORD_FILE`의 값을 일치시키고 호스트의 비밀 파일에는 각 컨테이너 실행 계정에 필요한 읽기 권한을 부여한다.
+- `TOMO_ENV`의 `MANAGEMENT_PROMETHEUS_PASSWORD`와 `METRICS_PASSWORD_FILE`의 값을 일치시키고 호스트의 비밀 파일에는 각 컨테이너 실행 계정에 필요한 읽기 권한을 부여한다.
 
 ## 서비스 설정과 보관 정책
 
@@ -71,12 +72,13 @@ gcloud compute ssh VM_NAME --project=PROJECT_ID --zone=ZONE --tunnel-through-iap
 
 ## 수동 배포 및 복구
 
-수동 복구를 실행할 때는 검증된 이미지 digest를 `API_IMAGE`로 지정하고 해당 릴리스의 Compose 설정을 사용한다.
+수동 복구를 실행할 때는 대상 릴리스의 `infra/docker` 디렉터리로 이동하고 VM에 남아 있는 해당 릴리스의 이미지와 API 환경 파일을 지정한다.
 
 ```sh
+export API_IMAGE="$(cat ../../image)"
+export API_ENV_FILE="$(realpath ../../api.env)"
 docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml config --quiet
-docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml pull
-docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml up -d
+docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml up -d --pull never
 docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml ps
 ```
 
@@ -87,4 +89,4 @@ docker compose --env-file /etc/tomo/compose.env -f compose.prod.yaml ps
 - IAP SSH 로컬 포워딩으로 VM의 `127.0.0.1:3000`에 연결하고 Grafana Explore에서 Prometheus를 선택해 `up{job="tomo-api"}` 값이 1인지 확인한다.
 - Grafana의 TOMO 운영 백엔드 대시보드에서 API 수집 상태와 HTTP 요청 지표를 확인하고 RabbitMQ 대상도 `UP`인지 확인한다.
 - Grafana Explore에서 `jvm_memory_used_bytes`로 JVM 메모리를 보고 `sum(rate(http_server_requests_seconds_count[5m]))`로 HTTP 요청률을 조회한다.
-- 재배포에 실패하면 DB 마이그레이션이 적용된 경우 이전 버전과의 스키마 호환성을 확인하고 `API_IMAGE`를 직전 정상 digest로 복구한 뒤 같은 Compose 명령과 검증을 실행한다.
+- 자동 배포의 헬스체크가 실패하면 직전 정상 릴리스의 이미지와 API 환경 파일로 복구하고 수동으로 이전 버전을 복구할 때는 DB 스키마 호환성을 확인한다.

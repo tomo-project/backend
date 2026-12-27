@@ -19,6 +19,7 @@ services:
   api:
     logging: *prod-log
     image: ${API_IMAGE:?set API_IMAGE}
+    pull_policy: never
     restart: unless-stopped
     env_file: ${API_ENV_FILE:?set API_ENV_FILE}
     environment:
