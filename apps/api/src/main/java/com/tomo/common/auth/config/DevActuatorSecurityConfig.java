@@ -19,7 +19,7 @@ import org.springframework.security.web.SecurityFilterChain;
 
 /** 루프백 관리 포트에서 제공하는 개발 서버의 상태 조회와 메트릭 수집 보안을 설정한다. */
 @Configuration(proxyBeanMethods = false)
-@Profile("dev")
+@Profile({"dev", "prod"})
 public class DevActuatorSecurityConfig {
 
   private static final String METRICS_ROLE = "METRICS";

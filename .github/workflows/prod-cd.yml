@@ -1,0 +1,122 @@
+name: 🚀 Prod CD
+on:
+  workflow_run:
+    workflows: ['🧪 CI']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: 🚀 운영 서버 배포
+    if: |
+      github.repository == 'tomo-project/backend' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    environment: backend-prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      API_REPOSITORY: ${{ vars.PROD_API_REPOSITORY }}
+      API_PLATFORM: ${{ vars.PROD_API_PLATFORM }}
+      TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: 📥 배포 대상 소스 체크아웃
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - name: 📦 CI 실행 JAR 다운로드
+        uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_run'
+        with:
+          name: tomo-service-${{ env.TARGET_SHA }}
+          path: artifact
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: 🔍 CI 실행 JAR 검증
+        if: github.event_name == 'workflow_run'
+        run: |
+          test "$(cat artifact/COMMIT_SHA)" = "$TARGET_SHA"
+          (cd artifact && sha256sum --check SHA256SUMS)
+          install -D -m 644 artifact/tomo-service.jar build/prod-image/app.jar
+      - name: ☕ Java 21 준비 (수동 실행)
+        uses: actions/setup-java@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: 📦 실행 JAR 빌드 (수동 실행)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bash gradlew --no-daemon :apps:api:bootJar
+          mkdir -p build/prod-image
+          install -m 644 apps/api/build/libs/tomo-service.jar build/prod-image/app.jar
+      - name: 🔑 Google Cloud 인증
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.PROD_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PROD_IMAGE_SERVICE_ACCOUNT }}
+          token_format: access_token
+        id: auth
+      - name: 🔐 Artifact Registry 로그인
+        env:
+          REGISTRY_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          : "${API_REPOSITORY:?Set PROD_API_REPOSITORY}"
+          : "${API_PLATFORM:?Set PROD_API_PLATFORM}"
+          printf '%s' "$REGISTRY_TOKEN" | docker login "${API_REPOSITORY%%/*}" --username oauth2accesstoken --password-stdin
+      - name: 🐳 Docker Buildx 준비
+        uses: docker/setup-buildx-action@v3
+      - name: 📤 운영 이미지 빌드 및 게시
+        uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: build/prod-image
+          file: infra/docker/Dockerfile
+          platforms: ${{ env.API_PLATFORM }}
+          push: true
+          tags: ${{ env.API_REPOSITORY }}:${{ env.TARGET_SHA }}
+      - name: ⚙️ Google Cloud CLI 준비
+        uses: google-github-actions/setup-gcloud@v2
+      - name: 🚀 IAP 배포 및 헬스체크
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          VM_NAME: ${{ vars.PROD_VM_NAME }}
+          VM_ZONE: ${{ vars.PROD_VM_ZONE }}
+          VM_PROJECT: ${{ vars.PROD_VM_PROJECT }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$TARGET_SHA" != "$latest_sha" ]]; then
+            echo "main에 새 커밋이 반영되어 이 릴리스의 배포를 건너뜁니다."
+            exit 0
+          fi
+          : "${VM_NAME:?Set PROD_VM_NAME}" "${VM_ZONE:?Set PROD_VM_ZONE}" "${VM_PROJECT:?Set PROD_VM_PROJECT}"
+          remote_dir=".local/share/tomo/releases/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          staging=$(mktemp -d)
+          mkdir -p "$staging/infra/docker" "$staging/infra/monitoring"
+          cp infra/docker/{compose.prod.yaml,nginx.prod.conf,redis.prod.conf,rabbitmq.prod.conf,rabbitmq.enabled_plugins,deploy-prod.sh} "$staging/infra/docker/"
+          cp -R infra/monitoring/{prometheus,grafana} "$staging/infra/monitoring/"
+          printf '%s@%s\n' "$API_REPOSITORY" "$IMAGE_DIGEST" > "$staging/image"
+          tar -C "$staging" -czf "$staging/release.tar.gz" infra image
+          iap=(--project "$VM_PROJECT" --zone "$VM_ZONE" --tunnel-through-iap --quiet)
+          gcloud compute ssh "$VM_NAME" "${iap[@]}" --command="mkdir -p '$remote_dir'"
+          gcloud compute scp "$staging/release.tar.gz" "$VM_NAME:$remote_dir/" "${iap[@]}"
+          gcloud compute ssh "$VM_NAME" "${iap[@]}" --command="tar -xzf '$remote_dir/release.tar.gz' -C '$remote_dir' && bash '$remote_dir/infra/docker/deploy-prod.sh'"
+      - name: 📝 게시한 이미지 기록
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: printf '\x60%s@%s\x60\n' "$API_REPOSITORY" "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"

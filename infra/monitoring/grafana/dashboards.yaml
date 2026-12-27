@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: TOMO 운영
+    type: file
+    disableDeletion: true
+    options:
+      path: /var/lib/grafana/provisioned-dashboards

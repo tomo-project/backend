@@ -1,0 +1,92 @@
+name: tomo-prod
+x-prod-log: &prod-log
+  driver: journald
+  options:
+    tag: "{{.Name}}"
+services:
+  nginx:
+    logging: *prod-log
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TLS_DIR:?set TLS_DIR}:/etc/nginx/tls:ro
+    depends_on:
+      - api
+  api:
+    logging: *prod-log
+    image: ${API_IMAGE:?set API_IMAGE}
+    restart: unless-stopped
+    env_file: ${API_ENV_FILE:?set API_ENV_FILE}
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:?set RABBITMQ_USERNAME}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}
+      RABBITMQ_VIRTUAL_HOST: /
+    volumes:
+      - ${API_SECRETS_DIR:?set API_SECRETS_DIR}:/run/tomo:ro
+    depends_on:
+      - redis
+      - rabbitmq
+  redis:
+    logging: *prod-log
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    volumes:
+      - ./redis.prod.conf:/usr/local/etc/redis/redis.conf:ro
+      - ${REDIS_AUTH_FILE:?set REDIS_AUTH_FILE}:/run/secrets/redis-auth.conf:ro
+      - redis-data:/data
+  rabbitmq:
+    logging: *prod-log
+    image: rabbitmq:4.2-alpine
+    hostname: rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:?set RABBITMQ_USERNAME}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}
+    volumes:
+      - ./rabbitmq.prod.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq.enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbitmq-data:/var/lib/rabbitmq
+  prometheus:
+    logging: *prod-log
+    image: prom/prometheus:v3.5.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ../monitoring/prometheus/prod.yaml:/etc/prometheus/prometheus.yml:ro
+      - ${METRICS_PASSWORD_FILE:?set METRICS_PASSWORD_FILE}:/run/secrets/metrics-password:ro
+      - prometheus-data:/prometheus
+  grafana:
+    logging: *prod-log
+    image: grafana/grafana:12.3.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_LOG_MODE: console
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ${GRAFANA_PASSWORD_FILE:?set GRAFANA_PASSWORD_FILE}:/run/secrets/grafana-password:ro
+      - ../monitoring/grafana/prometheus.yaml:/etc/grafana/provisioning/datasources/prometheus.yaml:ro
+      - ../monitoring/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/tomo.yaml:ro
+      - ../monitoring/grafana/dashboards:/var/lib/grafana/provisioned-dashboards:ro
+      - grafana-data:/var/lib/grafana
+volumes:
+  redis-data:
+  rabbitmq-data:
+  prometheus-data:
+  grafana-data:

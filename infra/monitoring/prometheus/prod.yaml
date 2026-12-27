@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+scrape_configs:
+  - job_name: tomo-api
+    metrics_path: /actuator/prometheus
+    basic_auth:
+      username: tomo-metrics
+      password_file: /run/secrets/metrics-password
+    static_configs:
+      - targets: ["api:8081"]
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
