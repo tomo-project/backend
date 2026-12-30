@@ -121,6 +121,7 @@ import org.testcontainers.utility.DockerImageName;
   JwtConfig.class,
   LoginSessionConcurrencyIntegrationTest.WithdrawalTestConfig.class,
   LoginSessionService.class,
+  FirebaseInstallationDeletionService.class,
   UserCommandService.class,
   UserProfileFacade.class,
   NotificationFacade.class,
@@ -162,6 +163,7 @@ class LoginSessionConcurrencyIntegrationTest {
   @Autowired private LoginSessionRepository loginSessionRepository;
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private LoginSessionService sessionService;
+  @Autowired private FirebaseInstallationDeletionService installationDeletionService;
   @Autowired private UserCommandService userCommandService;
   @Autowired private SocialAccountService socialAccountService;
   @Autowired private UserProfileFacade userProfileFacade;
@@ -739,6 +741,7 @@ class LoginSessionConcurrencyIntegrationTest {
   private UserWithdrawalFacade withdrawalFacade(CategoryWithdrawalService categoryDeletion) {
     return new UserWithdrawalFacade(
         userCommandService,
+        installationDeletionService,
         socialAccountService,
         socialLoginFacade,
         sessionService,

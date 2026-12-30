@@ -96,6 +96,40 @@ public interface LoginSessionRepository extends JpaRepository<LoginSession, Long
   Optional<LoginSession> findByPushFid(String pushFid);
 
   /**
+   * 다른 ACTIVE 회원의 유효 세션이 같은 FID를 사용 중인지 확인한다.
+   *
+   * @param fid Firebase 설치 ID
+   * @param userId 탈퇴 대상 사용자 ID
+   * @param now 현재 시각(UTC)
+   * @return 다른 활성 회원 세션이 사용 중이면 true
+   */
+  @Query(
+      """
+      select case when count(s) > 0 then true else false end
+      from LoginSession s, User u
+      where u.id = s.userId and s.pushFid = :fid and s.userId <> :userId
+        and s.expiresAt > :now and u.accountStatus = com.tomo.user.entity.AccountStatus.ACTIVE
+      """)
+  boolean existsActiveRegistrationForOtherUser(
+      @Param("fid") String fid, @Param("userId") String userId, @Param("now") LocalDateTime now);
+
+  /**
+   * ACTIVE 회원의 유효 세션이 같은 FID를 사용 중인지 확인한다.
+   *
+   * @param fid Firebase 설치 ID
+   * @param now 현재 시각(UTC)
+   * @return 활성 회원 세션이 사용 중이면 true
+   */
+  @Query(
+      """
+      select case when count(s) > 0 then true else false end
+      from LoginSession s, User u
+      where u.id = s.userId and s.pushFid = :fid
+        and s.expiresAt > :now and u.accountStatus = com.tomo.user.entity.AccountStatus.ACTIVE
+      """)
+  boolean existsActiveRegistration(@Param("fid") String fid, @Param("now") LocalDateTime now);
+
+  /**
    * 사용자의 만료되지 않은 등록 세션을 조회한다.
    *
    * @param userId 사용자 ID

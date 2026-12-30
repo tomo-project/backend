@@ -30,6 +30,7 @@ import com.tomo.user.entity.User;
 import com.tomo.user.repository.LoginSessionRepository;
 import com.tomo.user.repository.SocialIdentityRepository;
 import com.tomo.user.repository.UserRepository;
+import com.tomo.user.service.FirebaseInstallationDeletionScheduler;
 import com.tomo.user.service.LoginSessionFacade;
 import com.tomo.user.service.ProfileImageCleanupScheduler;
 import com.tomo.user.service.ProfileImageService;
@@ -114,7 +115,8 @@ import org.testcontainers.utility.DockerImageName;
       FocusSessionRecoveryScheduler.class,
       FocusSessionOutboxScheduler.class,
       NotificationScheduler.class,
-      ProfileImageCleanupScheduler.class
+      ProfileImageCleanupScheduler.class,
+      FirebaseInstallationDeletionScheduler.class
     })
 abstract class UserQaSupport {
   static final long REQUEST_TIMEOUT_SECONDS = 15L;

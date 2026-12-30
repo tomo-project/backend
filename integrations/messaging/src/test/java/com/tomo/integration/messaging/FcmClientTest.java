@@ -10,6 +10,10 @@ import static org.mockito.Mockito.when;
 
 import com.google.api.client.json.GenericJson;
 import com.google.api.client.json.gson.GsonFactory;
+import com.google.api.core.ApiFutures;
+import com.google.firebase.ErrorCode;
+import com.google.firebase.FirebaseException;
+import com.google.firebase.iid.FirebaseInstanceId;
 import com.google.firebase.messaging.BatchResponse;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.FirebaseMessagingException;
@@ -27,8 +31,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class FcmClientTest {
-  private static final Target FIRST =
-      new Target("c123456789012345678901", Map.of("notificationId", "50"));
+  private static final String FID = "c123456789012345678901";
+  private static final Target FIRST = new Target(FID, Map.of("notificationId", "50"));
   private static final Target SECOND =
       new Target("d123456789012345678901", Map.of("notificationId", "50"));
 
@@ -163,6 +167,39 @@ class FcmClientTest {
       // then
       assertThat(outcomes).isEmpty();
       verifyNoInteractions(messaging);
+    }
+  }
+
+  @Test
+  @DisplayName("Firebase 설치 ID 삭제를 요청하고 성공할 때까지 기다린다")
+  void deletesInstallationId() {
+    // given
+    FirebaseInstanceId instanceId = mock(FirebaseInstanceId.class);
+    when(instanceId.deleteInstanceIdAsync(FID)).thenReturn(ApiFutures.immediateFuture(null));
+    try (FcmClient client = new FcmClient(null, instanceId, () -> {})) {
+      // when
+      client.deleteInstallationId(FID);
+
+      // then
+      verify(instanceId).deleteInstanceIdAsync(FID);
+    }
+  }
+
+  @Test
+  @DisplayName("Firebase에서 이미 찾을 수 없는 설치 ID는 삭제 완료로 취급한다")
+  void acceptsAlreadyDeletedInstallationId() {
+    // given
+    FirebaseInstanceId instanceId = mock(FirebaseInstanceId.class);
+    FirebaseException notFound =
+        new FirebaseException(ErrorCode.NOT_FOUND, "installation not found", null);
+    when(instanceId.deleteInstanceIdAsync(FID))
+        .thenReturn(ApiFutures.immediateFailedFuture(notFound));
+    try (FcmClient client = new FcmClient(null, instanceId, () -> {})) {
+      // when
+      client.deleteInstallationId(FID);
+
+      // then
+      verify(instanceId).deleteInstanceIdAsync(FID);
     }
   }
 

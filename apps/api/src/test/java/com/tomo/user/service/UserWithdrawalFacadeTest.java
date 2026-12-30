@@ -46,6 +46,7 @@ class UserWithdrawalFacadeTest {
   private static final LocalDateTime EXPIRES_AT = LocalDateTime.of(2026, 12, 5, 0, 0);
 
   @Mock private UserCommandService userCommandService;
+  @Mock private FirebaseInstallationDeletionService installationDeletionService;
   @Mock private SocialAccountService socialAccountService;
   @Mock private SocialLoginFacade socialLoginFacade;
   @Mock private LoginSessionService loginSessionService;
@@ -66,6 +67,7 @@ class UserWithdrawalFacadeTest {
     facade =
         new UserWithdrawalFacade(
             userCommandService,
+            installationDeletionService,
             socialAccountService,
             socialLoginFacade,
             loginSessionService,
@@ -90,8 +92,9 @@ class UserWithdrawalFacadeTest {
     when(loginSessionService.invalidateAllForWithdrawal(USER_ID, SESSION_ID))
         .thenReturn(
             List.of(
-                new LoginSessionService.DeletedSession(SESSION_ID, EXPIRES_AT),
-                new LoginSessionService.DeletedSession(20L, EXPIRES_AT)));
+                new LoginSessionService.DeletedSession(
+                    SESSION_ID, EXPIRES_AT, "c123456789012345678901"),
+                new LoginSessionService.DeletedSession(20L, EXPIRES_AT, "d123456789012345678901")));
     when(focusWithdrawalService.findSessionIdsForWithdrawal(USER_ID))
         .thenReturn(List.of("session_1"));
 
@@ -105,6 +108,7 @@ class UserWithdrawalFacadeTest {
             transactionManager,
             userCommandService,
             loginSessionService,
+            installationDeletionService,
             retrospectiveWithdrawalService,
             focusWithdrawalService,
             notificationWithdrawalService,
@@ -118,6 +122,9 @@ class UserWithdrawalFacadeTest {
     order.verify(transactionManager).getTransaction(any(TransactionDefinition.class));
     order.verify(userCommandService).prepareWithdrawal(USER_ID, IDENTITY);
     order.verify(loginSessionService).invalidateAllForWithdrawal(USER_ID, SESSION_ID);
+    order
+        .verify(installationDeletionService)
+        .enqueueForWithdrawal(USER_ID, List.of("c123456789012345678901", "d123456789012345678901"));
     order.verify(focusWithdrawalService).findSessionIdsForWithdrawal(USER_ID);
     order.verify(retrospectiveWithdrawalService).deleteBySessionIds(List.of("session_1"));
     order.verify(focusWithdrawalService).deleteAllByUserId(USER_ID);
@@ -223,7 +230,10 @@ class UserWithdrawalFacadeTest {
     when(transactionManager.getTransaction(any(TransactionDefinition.class)))
         .thenReturn(transactionStatus);
     when(loginSessionService.invalidateAllForWithdrawal(USER_ID, SESSION_ID))
-        .thenReturn(List.of(new LoginSessionService.DeletedSession(SESSION_ID, EXPIRES_AT)));
+        .thenReturn(
+            List.of(
+                new LoginSessionService.DeletedSession(
+                    SESSION_ID, EXPIRES_AT, "c123456789012345678901")));
     doThrow(new IllegalStateException("Redis unavailable")).when(lock).unlock();
 
     // when

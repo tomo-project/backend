@@ -529,8 +529,8 @@ class PushRegistrationQaIntegrationTest extends NotificationQaSupport {
     TestAccount account = createAccount();
     TestAccount second = createSession(account.userId());
     TestAccount other = createAccount();
-    registrationVersion(account, testFid('a'), null);
-    registrationVersion(second, testFid('b'), null);
+    registrationVersion(account, "c" + "%021d".formatted(account.sessionId()), null);
+    registrationVersion(second, "c" + "%021d".formatted(second.sessionId()), null);
     String foreignVersion = registrationVersion(other, testFid('c'), null);
     seedSystem(account, now(), now().plusDays(1));
     updateSettings(account, "{\"pushEnabled\":true}");

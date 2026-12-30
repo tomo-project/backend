@@ -3,6 +3,7 @@ package com.tomo.integration.messaging;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
+import com.google.firebase.iid.FirebaseInstanceId;
 import com.google.firebase.messaging.FirebaseMessaging;
 import java.io.IOException;
 import java.util.UUID;
@@ -28,7 +29,7 @@ public class FcmConfiguration {
   public FcmClient fcmClient(@Value("${tomo.push.firebase.project-id:}") String projectId) {
     if (projectId.isBlank()) {
       LOG.info("Firebase 프로젝트 미설정. 브라우저 푸시 비활성화");
-      return new FcmClient(null, () -> {});
+      return new FcmClient(null, null, () -> {});
     }
     FirebaseApp app = null;
     try {
@@ -42,7 +43,8 @@ public class FcmConfiguration {
               .build();
       app = FirebaseApp.initializeApp(options, "tomo-push-" + UUID.randomUUID());
       FirebaseMessaging messaging = FirebaseMessaging.getInstance(app);
-      return new FcmClient(messaging, app::delete);
+      FirebaseInstanceId instanceId = FirebaseInstanceId.getInstance(app);
+      return new FcmClient(messaging, instanceId, app::delete);
     } catch (IOException | RuntimeException exception) {
       if (app != null) {
         try {
@@ -54,7 +56,7 @@ public class FcmConfiguration {
       }
       // 인증 파일 경로·SDK 메시지 등 민감 정보가 로그에 노출되지 않도록 예외 종류만 기록한다.
       LOG.error("Firebase 초기화 실패. 브라우저 푸시 비활성화. type={}", exception.getClass().getSimpleName());
-      return new FcmClient(null, () -> {});
+      return new FcmClient(null, null, () -> {});
     }
   }
 }

@@ -46,6 +46,7 @@ import com.tomo.user.entity.SocialIdentity;
 import com.tomo.user.entity.SocialProvider;
 import com.tomo.user.entity.User;
 import com.tomo.user.entity.UserAgreement;
+import com.tomo.user.service.FirebaseInstallationDeletionService;
 import com.tomo.user.service.LoginSessionService;
 import com.tomo.user.service.NicknameService;
 import com.tomo.user.service.ProfileImageService;
@@ -189,7 +190,11 @@ class UserWithdrawalPersistenceTest {
             mock(ProfileImageService.class),
             CLOCK);
     LoginSessionService sessionService =
-        new LoginSessionService(userRepository, loginSessionRepository, CLOCK);
+        new LoginSessionService(
+            userRepository,
+            loginSessionRepository,
+            mock(FirebaseInstallationDeletionService.class),
+            CLOCK);
     RetrospectiveCommandService retrospectiveService =
         new RetrospectiveCommandService(reflectionRepository, distractionRepository, CLOCK);
     TodoCommandService todoService =
@@ -277,7 +282,11 @@ class UserWithdrawalPersistenceTest {
     // given
     String userId = createUser("재가입검증", "rejoin-subject");
     LoginSessionService sessionService =
-        new LoginSessionService(userRepository, loginSessionRepository, CLOCK);
+        new LoginSessionService(
+            userRepository,
+            loginSessionRepository,
+            mock(FirebaseInstallationDeletionService.class),
+            CLOCK);
     long sessionId =
         loginSessionRepository.saveAndFlush(new LoginSession(userId, NOW, NOW.plusDays(7))).getId();
     UserCommandService userService =
