@@ -95,7 +95,15 @@ class UserQaIntegrationTest extends UserQaSupport {
 
     // then
     error(response, 400, INVALID);
-    assertPendingUnchanged(id);
+    if ("false".equals(value)) {
+      assertThat(userRepository.findById(id)).isEmpty();
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT COUNT(*) FROM social_identities WHERE users_id = ?", Integer.class, id))
+          .isZero();
+    } else {
+      assertPendingUnchanged(id);
+    }
     verifyNoInteractions(images);
   }
 

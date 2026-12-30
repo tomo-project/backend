@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.ActiveProfiles;
 
 @DataJpaTest
@@ -308,5 +310,72 @@ class UserPersistenceTest {
         .isNull();
     assertThat(loginSessionRepository.findByPushFid(other).orElseThrow().getId())
         .isEqualTo(active.getId());
+  }
+
+  @Test
+  @DisplayName("24시간 경계의 PENDING 계정만 소셜 정보와 함께 정리한다")
+  void deletesOnlyExpiredPendingUsersAndIdentities() {
+    // given
+    LocalDateTime cutoff = LocalDateTime.of(2026, 12, 5, 10, 30);
+    User expired = userRepository.saveAndFlush(new User(cutoff));
+    User pending = userRepository.saveAndFlush(new User(cutoff.plusNanos(1_000)));
+    User active = userRepository.saveAndFlush(new User(cutoff.minusDays(1)));
+    userRepository.completePendingSignup(
+        active.getId(), "활성회원", "https://example.com/profile.png", null, cutoff);
+    socialIdentityRepository.saveAndFlush(
+        new SocialIdentity(expired.getId(), SocialProvider.GOOGLE, "expired-subject", null));
+    socialIdentityRepository.saveAndFlush(
+        new SocialIdentity(pending.getId(), SocialProvider.KAKAO, "pending-subject", null));
+    socialIdentityRepository.saveAndFlush(
+        new SocialIdentity(active.getId(), SocialProvider.GOOGLE, "active-subject", null));
+
+    // when
+    List<User> expiredUsers =
+        userRepository.findExpiredPendingUsersForUpdate(cutoff, PageRequest.of(0, 100));
+    List<String> expiredIds = expiredUsers.stream().map(User::getId).toList();
+    socialIdentityRepository.deleteAllByUserIdIn(expiredIds);
+    int deleted = userRepository.deleteExpiredPendingUsers(expiredIds, cutoff);
+    entityManager.flush();
+    entityManager.clear();
+
+    // then
+    assertThat(deleted).isEqualTo(1);
+    assertThat(userRepository.findById(expired.getId())).isEmpty();
+    assertThat(socialIdentityRepository.findByUserId(expired.getId())).isEmpty();
+    assertThat(userRepository.findById(pending.getId()))
+        .get()
+        .extracting(User::getAccountStatus)
+        .isEqualTo(AccountStatus.PENDING);
+    assertThat(socialIdentityRepository.findByUserId(pending.getId())).isPresent();
+    assertThat(userRepository.findById(active.getId()))
+        .get()
+        .extracting(User::getAccountStatus)
+        .isEqualTo(AccountStatus.ACTIVE);
+    assertThat(socialIdentityRepository.findByUserId(active.getId())).isPresent();
+  }
+
+  @Test
+  @DisplayName("expires_at에 도달하거나 지난 세션만 배치 삭제한다")
+  void deletesExpiredLoginSessionsAtExpirationBoundary() {
+    // given
+    LocalDateTime now = LocalDateTime.of(2026, 12, 5, 10, 30);
+    User user = userRepository.saveAndFlush(new User(now.minusDays(1)));
+    LoginSession expired =
+        loginSessionRepository.saveAndFlush(new LoginSession(user.getId(), now.minusDays(1), now));
+    LoginSession past =
+        loginSessionRepository.saveAndFlush(
+            new LoginSession(user.getId(), now.minusDays(2), now.minusNanos(1_000)));
+    LoginSession active =
+        loginSessionRepository.saveAndFlush(new LoginSession(user.getId(), now, now.plusDays(1)));
+
+    // when
+    int deleted = loginSessionRepository.deleteExpiredBatch(now, 100);
+    entityManager.clear();
+
+    // then
+    assertThat(deleted).isEqualTo(2);
+    assertThat(loginSessionRepository.findById(expired.getId())).isEmpty();
+    assertThat(loginSessionRepository.findById(past.getId())).isEmpty();
+    assertThat(loginSessionRepository.findById(active.getId())).isPresent();
   }
 }

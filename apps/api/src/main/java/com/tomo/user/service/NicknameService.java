@@ -13,6 +13,7 @@ import com.tomo.user.entity.AccountStatus;
 import com.tomo.user.entity.User;
 import com.tomo.user.exception.UserErrorCode;
 import com.tomo.user.repository.UserRepository;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -48,6 +49,7 @@ public class NicknameService {
    * @param accessTokenProvider Access Token 검증기
    * @param accessSessionValidator 로그인 세션 검증기
    */
+  @SuppressFBWarnings(value = "EI_EXPOSE_REP2", justification = "Spring이 관리하는 빈을 공유 의존성으로 주입받는다.")
   public NicknameService(
       UserRepository userRepository,
       SignupTokenProvider signupTokenProvider,

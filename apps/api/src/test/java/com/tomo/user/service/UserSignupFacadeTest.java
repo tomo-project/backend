@@ -32,6 +32,7 @@ class UserSignupFacadeTest {
   @Mock private NicknameService nicknameService;
   @Mock private ProfileImageService profileImageService;
   @Mock private UserSignupService userSignupService;
+  @Mock private UserDataCleanupService userDataCleanupService;
   @Mock private LoginSessionFacade loginSessionFacade;
   @InjectMocks private UserSignupFacade facade;
 
@@ -92,8 +93,27 @@ class UserSignupFacadeTest {
             exception ->
                 assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
     verify(userSignupService).ensurePending("member");
+    verify(userDataCleanupService).deletePendingAccount("member");
     verifyNoInteractions(nicknameService, profileImageService, loginSessionFacade);
     verifyNoMoreInteractions(userSignupService);
+  }
+
+  @Test
+  @DisplayName("필수 동의 값이 누락된 요청은 명시적 거부가 아니므로 대기 계정을 유지한다")
+  void preservesPendingAccountWhenConsentIsMissing() {
+    // given
+    when(signupTokenProvider.verify("jwt")).thenReturn("member");
+
+    // when
+    assertThatThrownBy(() -> facade.completeSignup("Bearer jwt", "집중토모", null, true, true, null))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.INVALID_REQUEST));
+
+    // then
+    verify(userSignupService).ensurePending("member");
+    verifyNoInteractions(userDataCleanupService, nicknameService, profileImageService);
   }
 
   @ParameterizedTest

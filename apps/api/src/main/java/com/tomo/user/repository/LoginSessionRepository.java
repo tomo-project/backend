@@ -42,6 +42,21 @@ public interface LoginSessionRepository extends JpaRepository<LoginSession, Long
   int deleteAllByUserId(@Param("userId") String userId);
 
   /**
+   * 만료 시각에 도달한 로그인 세션을 제한된 배치로 물리 삭제한다.
+   *
+   * @param now 만료 기준 시각(UTC)
+   * @param limit 최대 삭제 건수
+   * @return 삭제한 세션 수
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      value =
+          "delete from login_sessions where expires_at <= :now "
+              + "order by login_session_id limit :limit",
+      nativeQuery = true)
+  int deleteExpiredBatch(@Param("now") LocalDateTime now, @Param("limit") int limit);
+
+  /**
    * 로그인 세션 ID와 소유자 ID가 모두 일치하는 세션을 삭제한다.
    *
    * @param id 로그인 세션 ID

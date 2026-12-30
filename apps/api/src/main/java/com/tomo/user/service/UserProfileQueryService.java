@@ -8,6 +8,7 @@ import com.tomo.user.entity.User;
 import com.tomo.user.exception.UserErrorCode;
 import com.tomo.user.repository.UserRepository;
 import com.tomo.user.service.model.UserProfileDetails;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -25,6 +26,7 @@ public class UserProfileQueryService {
    *
    * @param userRepository 사용자 저장소
    */
+  @SuppressFBWarnings(value = "EI_EXPOSE_REP2", justification = "Spring이 관리하는 빈을 공유 의존성으로 주입받는다.")
   public UserProfileQueryService(UserRepository userRepository) {
     this.userRepository = userRepository;
   }

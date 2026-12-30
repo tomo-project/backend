@@ -3,6 +3,7 @@ package com.tomo.user.repository;
 import com.tomo.user.entity.SocialIdentity;
 import com.tomo.user.entity.SocialProvider;
 import jakarta.persistence.LockModeType;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -65,4 +66,14 @@ public interface SocialIdentityRepository extends JpaRepository<SocialIdentity, 
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query("delete from SocialIdentity s where s.userId = :userId")
   int deleteAllByUserId(@Param("userId") String userId);
+
+  /**
+   * 삭제 대상 가입 대기 사용자의 소셜 식별 정보를 물리 삭제한다.
+   *
+   * @param userIds 사용자 ID
+   * @return 삭제한 행 수
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query("delete from SocialIdentity s where s.userId in :userIds")
+  int deleteAllByUserIdIn(@Param("userIds") List<String> userIds);
 }
