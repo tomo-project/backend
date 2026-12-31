@@ -21,6 +21,7 @@ public class UserSignupFacade {
   private final NicknameService nicknameService;
   private final ProfileImageService profileImageService;
   private final UserSignupService userSignupService;
+  private final UserDataCleanupService userDataCleanupService;
   private final LoginSessionFacade loginSessionFacade;
 
   /**
@@ -30,6 +31,7 @@ public class UserSignupFacade {
    * @param nicknameService 닉네임 공통 검증
    * @param profileImageService 프로필 이미지 검증·업로드 서비스
    * @param userSignupService 가입 DB 변경 트랜잭션
+   * @param userDataCleanupService 가입 거부 시 대기 계정 정리
    * @param loginSessionFacade 기존 로그인 세션·토큰 발급
    */
   @SuppressFBWarnings(
@@ -40,11 +42,13 @@ public class UserSignupFacade {
       NicknameService nicknameService,
       ProfileImageService profileImageService,
       UserSignupService userSignupService,
+      UserDataCleanupService userDataCleanupService,
       LoginSessionFacade loginSessionFacade) {
     this.signupTokenProvider = signupTokenProvider;
     this.nicknameService = nicknameService;
     this.profileImageService = profileImageService;
     this.userSignupService = userSignupService;
+    this.userDataCleanupService = userDataCleanupService;
     this.loginSessionFacade = loginSessionFacade;
   }
 
@@ -75,6 +79,12 @@ public class UserSignupFacade {
     // 가입 완료 또는 가입 불가 계정은 입력 처리 전에 거부한다.
     userSignupService.ensurePending(userId);
 
+    if (Boolean.FALSE.equals(age14OrOlder)
+        || Boolean.FALSE.equals(termsAgreed)
+        || Boolean.FALSE.equals(privacyAgreed)) {
+      userDataCleanupService.deletePendingAccount(userId);
+      throw new BusinessException(CommonErrorCode.INVALID_REQUEST);
+    }
     if (!Boolean.TRUE.equals(age14OrOlder)
         || !Boolean.TRUE.equals(termsAgreed)
         || !Boolean.TRUE.equals(privacyAgreed)) {
@@ -100,7 +110,8 @@ public class UserSignupFacade {
 
       LOG.info("회원가입 완료 및 자동 로그인 성공");
 
-      return new SignupResult(tokens, nickname, image.url());
+      return new SignupResult(
+          tokens, nickname, profileImageService.displayUrl(image.url(), image.publicId()));
     } catch (RuntimeException exception) {
       LOG.warn("회원가입 DB 반영 후 자동 로그인 실패. 소셜 재로그인 필요");
       throw exception;

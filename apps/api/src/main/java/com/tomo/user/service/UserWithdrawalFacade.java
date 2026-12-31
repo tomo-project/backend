@@ -27,6 +27,7 @@ public class UserWithdrawalFacade {
   private static final Logger LOG = LoggerFactory.getLogger(UserWithdrawalFacade.class);
   private static final String WITHDRAWAL_LOCK_PREFIX = "tomo:user:withdrawal:";
   private final UserCommandService userCommandService;
+  private final FirebaseInstallationDeletionService installationDeletionService;
   private final SocialAccountService socialAccountService;
   private final SocialLoginFacade socialLoginFacade;
   private final LoginSessionService loginSessionService;
@@ -43,6 +44,7 @@ public class UserWithdrawalFacade {
    * 기존 회원 서비스와 다른 도메인의 공개 삭제 계약을 주입받는다.
    *
    * @param userCommandService 회원 변경 서비스
+   * @param installationDeletionService Firebase 설치 ID 파기 Outbox 서비스
    * @param socialAccountService 기존 소셜 계정 서비스
    * @param socialLoginFacade 기존 OAuth 인증 흐름
    * @param loginSessionService 로그인 세션 서비스
@@ -60,6 +62,7 @@ public class UserWithdrawalFacade {
       justification = "Spring이 관리하는 빈과 공개 서비스 계약을 공유 의존성으로 주입받는다.")
   public UserWithdrawalFacade(
       UserCommandService userCommandService,
+      FirebaseInstallationDeletionService installationDeletionService,
       SocialAccountService socialAccountService,
       SocialLoginFacade socialLoginFacade,
       LoginSessionService loginSessionService,
@@ -72,6 +75,7 @@ public class UserWithdrawalFacade {
       RedissonClient redissonClient,
       PlatformTransactionManager transactionManager) {
     this.userCommandService = userCommandService;
+    this.installationDeletionService = installationDeletionService;
     this.socialAccountService = socialAccountService;
     this.socialLoginFacade = socialLoginFacade;
     this.loginSessionService = loginSessionService;
@@ -188,6 +192,8 @@ public class UserWithdrawalFacade {
     String previousPublicId = userCommandService.prepareWithdrawal(userId, identity);
     List<LoginSessionService.DeletedSession> sessions =
         loginSessionService.invalidateAllForWithdrawal(userId, sessionId);
+    installationDeletionService.enqueueForWithdrawal(
+        userId, sessions.stream().map(LoginSessionService.DeletedSession::pushFid).toList());
     List<String> sessionIds = focusWithdrawalService.findSessionIdsForWithdrawal(userId);
     // FK 제약에 따라 회고와 방해요소를 먼저 삭제하고,
     // 집중 세션의 하위 기록과 세션을 삭제한 뒤 To-do를 삭제한다.

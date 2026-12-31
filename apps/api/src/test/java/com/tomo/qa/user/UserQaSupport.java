@@ -20,7 +20,7 @@ import com.tomo.common.auth.token.AccessTokenProvider;
 import com.tomo.common.auth.token.SignupTokenProvider;
 import com.tomo.focus.service.FocusSessionOutboxScheduler;
 import com.tomo.focus.service.FocusSessionRecoveryScheduler;
-import com.tomo.integration.storage.CloudinaryProfileImageClient;
+import com.tomo.integration.storage.ProfileImageClient;
 import com.tomo.notification.service.NotificationScheduler;
 import com.tomo.user.client.SocialOauthHttpClient;
 import com.tomo.user.entity.LoginSession;
@@ -30,6 +30,7 @@ import com.tomo.user.entity.User;
 import com.tomo.user.repository.LoginSessionRepository;
 import com.tomo.user.repository.SocialIdentityRepository;
 import com.tomo.user.repository.UserRepository;
+import com.tomo.user.service.FirebaseInstallationDeletionScheduler;
 import com.tomo.user.service.LoginSessionFacade;
 import com.tomo.user.service.ProfileImageCleanupScheduler;
 import com.tomo.user.service.ProfileImageService;
@@ -114,7 +115,8 @@ import org.testcontainers.utility.DockerImageName;
       FocusSessionRecoveryScheduler.class,
       FocusSessionOutboxScheduler.class,
       NotificationScheduler.class,
-      ProfileImageCleanupScheduler.class
+      ProfileImageCleanupScheduler.class,
+      FirebaseInstallationDeletionScheduler.class
     })
 abstract class UserQaSupport {
   static final long REQUEST_TIMEOUT_SECONDS = 15L;
@@ -160,7 +162,7 @@ abstract class UserQaSupport {
   @Autowired StringRedisTemplate redis;
 
   @MockitoBean SocialOauthHttpClient oauth;
-  @MockitoBean CloudinaryProfileImageClient images;
+  @MockitoBean ProfileImageClient images;
   @MockitoSpyBean RefreshTokenService refreshTokens;
 
   private final List<String> createdUserIds = new ArrayList<>();

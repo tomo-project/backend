@@ -4,7 +4,9 @@ import com.tomo.user.entity.AccountStatus;
 import com.tomo.user.entity.User;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -13,6 +15,57 @@ import org.springframework.data.repository.query.Param;
 
 /** 사용자 영속성 접근 계약. */
 public interface UserRepository extends JpaRepository<User, String> {
+  /**
+   * 보관 기한이 지난 가입 대기 사용자를 생성 시각 순으로 잠금 조회한다.
+   *
+   * @param cutoff 보관 기한 경계(UTC)
+   * @param pageable 조회 배치
+   * @return 삭제 후보
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      """
+          select u from User u
+          where u.accountStatus = com.tomo.user.entity.AccountStatus.PENDING
+            and u.createdAt <= :cutoff
+          order by u.createdAt, u.id
+          """)
+  List<User> findExpiredPendingUsersForUpdate(
+      @Param("cutoff") LocalDateTime cutoff, Pageable pageable);
+
+  /**
+   * 잠금 조회된 만료 가입 대기 사용자만 삭제한다.
+   *
+   * @param userIds 잠금 조회된 사용자 ID
+   * @param cutoff 보관 기한 경계(UTC)
+   * @return 삭제한 행 수
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      """
+          delete from User u
+          where u.id in :userIds
+            and u.accountStatus = com.tomo.user.entity.AccountStatus.PENDING
+            and u.createdAt <= :cutoff
+          """)
+  int deleteExpiredPendingUsers(
+      @Param("userIds") List<String> userIds, @Param("cutoff") LocalDateTime cutoff);
+
+  /**
+   * 아직 가입 대기 상태인 사용자만 즉시 삭제한다.
+   *
+   * @param userId 사용자 ID
+   * @return 삭제한 행 수
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      """
+          delete from User u
+          where u.id = :userId
+            and u.accountStatus = com.tomo.user.entity.AccountStatus.PENDING
+          """)
+  int deletePendingUser(@Param("userId") String userId);
+
   /**
    * 잠금 조회한 활성 회원의 최종 프로필 값을 저장한다.
    *
@@ -76,7 +129,7 @@ public interface UserRepository extends JpaRepository<User, String> {
       String nickname, String userId, AccountStatus excludedStatus);
 
   /**
-   * Cloudinary 이미지가 활성 또는 이용 제한 계정에서 참조되는지 확인한다.
+   * 프로필 이미지가 활성 또는 이용 제한 계정에서 참조되는지 확인한다.
    *
    * @param publicId 저장소의 public ID
    * @param excludedStatus 참조 대상에서 제외할 회원 상태

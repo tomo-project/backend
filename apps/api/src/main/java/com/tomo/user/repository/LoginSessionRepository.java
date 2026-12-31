@@ -42,6 +42,21 @@ public interface LoginSessionRepository extends JpaRepository<LoginSession, Long
   int deleteAllByUserId(@Param("userId") String userId);
 
   /**
+   * 만료 시각에 도달한 로그인 세션을 제한된 배치로 물리 삭제한다.
+   *
+   * @param now 만료 기준 시각(UTC)
+   * @param limit 최대 삭제 건수
+   * @return 삭제한 세션 수
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      value =
+          "delete from login_sessions where expires_at <= :now "
+              + "order by login_session_id limit :limit",
+      nativeQuery = true)
+  int deleteExpiredBatch(@Param("now") LocalDateTime now, @Param("limit") int limit);
+
+  /**
    * 로그인 세션 ID와 소유자 ID가 모두 일치하는 세션을 삭제한다.
    *
    * @param id 로그인 세션 ID
@@ -79,6 +94,40 @@ public interface LoginSessionRepository extends JpaRepository<LoginSession, Long
    * @return 기존 연결 세션
    */
   Optional<LoginSession> findByPushFid(String pushFid);
+
+  /**
+   * 다른 ACTIVE 회원의 유효 세션이 같은 FID를 사용 중인지 확인한다.
+   *
+   * @param fid Firebase 설치 ID
+   * @param userId 탈퇴 대상 사용자 ID
+   * @param now 현재 시각(UTC)
+   * @return 다른 활성 회원 세션이 사용 중이면 true
+   */
+  @Query(
+      """
+      select case when count(s) > 0 then true else false end
+      from LoginSession s, User u
+      where u.id = s.userId and s.pushFid = :fid and s.userId <> :userId
+        and s.expiresAt > :now and u.accountStatus = com.tomo.user.entity.AccountStatus.ACTIVE
+      """)
+  boolean existsActiveRegistrationForOtherUser(
+      @Param("fid") String fid, @Param("userId") String userId, @Param("now") LocalDateTime now);
+
+  /**
+   * ACTIVE 회원의 유효 세션이 같은 FID를 사용 중인지 확인한다.
+   *
+   * @param fid Firebase 설치 ID
+   * @param now 현재 시각(UTC)
+   * @return 활성 회원 세션이 사용 중이면 true
+   */
+  @Query(
+      """
+      select case when count(s) > 0 then true else false end
+      from LoginSession s, User u
+      where u.id = s.userId and s.pushFid = :fid
+        and s.expiresAt > :now and u.accountStatus = com.tomo.user.entity.AccountStatus.ACTIVE
+      """)
+  boolean existsActiveRegistration(@Param("fid") String fid, @Param("now") LocalDateTime now);
 
   /**
    * 사용자의 만료되지 않은 등록 세션을 조회한다.

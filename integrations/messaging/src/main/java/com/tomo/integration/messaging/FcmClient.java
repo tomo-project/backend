@@ -1,5 +1,9 @@
 package com.tomo.integration.messaging;
 
+import com.google.api.core.ApiFuture;
+import com.google.firebase.ErrorCode;
+import com.google.firebase.FirebaseException;
+import com.google.firebase.iid.FirebaseInstanceId;
 import com.google.firebase.messaging.BatchResponse;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.FirebaseMessagingException;
@@ -12,6 +16,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,7 +28,10 @@ public final class FcmClient implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(FcmClient.class);
   private static final int MAX_BATCH_SIZE = 500;
   private static final long MAX_TTL_SECONDS = Duration.ofDays(28).toSeconds();
+  private static final long INSTANCE_DELETION_TIMEOUT_SECONDS = 10;
+  private static final Pattern FID_PATTERN = Pattern.compile("[A-Za-z0-9_-]{22}");
   private final FirebaseMessaging messaging;
+  private final FirebaseInstanceId instanceId;
   private final Runnable shutdown;
 
   /**
@@ -29,11 +40,17 @@ public final class FcmClient implements AutoCloseable {
    * <p>Firebase가 설정되지 않았거나 초기화에 실패한 환경에서는 메시징 연결 없이 생성하여 일반 알림 기능에 영향을 주지 않도록 한다.
    *
    * @param messaging Firebase 메시징 연결. 푸시 비활성화 상태이면 null
+   * @param instanceId Firebase 설치 ID 관리 연결. 푸시 비활성화 상태이면 null
    * @param shutdown Firebase 연결 종료 콜백. 비활성화 상태에서는 빈 콜백
    */
-  FcmClient(FirebaseMessaging messaging, Runnable shutdown) {
+  FcmClient(FirebaseMessaging messaging, FirebaseInstanceId instanceId, Runnable shutdown) {
     this.messaging = messaging;
+    this.instanceId = instanceId;
     this.shutdown = shutdown;
+  }
+
+  FcmClient(FirebaseMessaging messaging, Runnable shutdown) {
+    this(messaging, null, shutdown);
   }
 
   /**
@@ -43,6 +60,39 @@ public final class FcmClient implements AutoCloseable {
    */
   public boolean isAvailable() {
     return messaging != null;
+  }
+
+  /**
+   * Firebase Admin SDK로 설치 ID 파기를 요청하고 제한 시간 안에 결과를 확인한다.
+   *
+   * @param fid 파기할 Firebase 설치 ID
+   * @throws IllegalArgumentException FID 형식이 유효하지 않은 경우
+   * @throws IllegalStateException Firebase가 설정되지 않았거나 파기 요청이 실패한 경우
+   */
+  public void deleteInstallationId(String fid) {
+    if (fid == null || !FID_PATTERN.matcher(fid).matches()) {
+      throw new IllegalArgumentException("Firebase 설치 ID 형식이 유효하지 않습니다.");
+    }
+    if (instanceId == null) {
+      throw new IllegalStateException("Firebase 설치 ID 파기 기능이 설정되지 않았습니다.");
+    }
+    try {
+      ApiFuture<Void> deletion = instanceId.deleteInstanceIdAsync(fid);
+      deletion.get(INSTANCE_DELETION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    } catch (InterruptedException exception) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Firebase 설치 ID 파기 요청이 중단되었습니다.");
+    } catch (ExecutionException exception) {
+      if (exception.getCause() instanceof FirebaseException firebaseException
+          && firebaseException.getErrorCode() == ErrorCode.NOT_FOUND) {
+        return;
+      }
+      throw new IllegalStateException("Firebase 설치 ID 파기 요청이 실패했습니다.");
+    } catch (TimeoutException exception) {
+      throw new IllegalStateException("Firebase 설치 ID 파기 요청 시간이 초과되었습니다.");
+    } catch (RuntimeException exception) {
+      throw new IllegalStateException("Firebase 설치 ID 파기 요청이 실패했습니다.");
+    }
   }
 
   /**

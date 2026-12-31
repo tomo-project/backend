@@ -35,6 +35,7 @@ public class LoginSessionService implements AccessSessionValidator, PushRegistra
   private static final long REGISTRATION_REFRESH_INTERVAL_SECONDS = 1L;
   private final UserRepository userRepository;
   private final LoginSessionRepository loginSessionRepository;
+  private final FirebaseInstallationDeletionService installationDeletionService;
   private final Clock clock;
 
   /**
@@ -42,15 +43,20 @@ public class LoginSessionService implements AccessSessionValidator, PushRegistra
    *
    * @param userRepository 사용자 저장소
    * @param loginSessionRepository 로그인 세션 저장소
+   * @param installationDeletionService 파기 대기 FID 확인 서비스
    * @param clock 인증 시각 확인에 사용할 시계
    */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification = "Spring이 관리하는 JPA Repository를 공유 의존성으로 주입받는다.")
   public LoginSessionService(
-      UserRepository userRepository, LoginSessionRepository loginSessionRepository, Clock clock) {
+      UserRepository userRepository,
+      LoginSessionRepository loginSessionRepository,
+      FirebaseInstallationDeletionService installationDeletionService,
+      Clock clock) {
     this.userRepository = userRepository;
     this.loginSessionRepository = loginSessionRepository;
+    this.installationDeletionService = installationDeletionService;
     this.clock = clock;
   }
 
@@ -220,7 +226,10 @@ public class LoginSessionService implements AccessSessionValidator, PushRegistra
     }
     List<DeletedSession> result =
         sessions.stream()
-            .map(session -> new DeletedSession(session.getId(), session.getExpiresAt()))
+            .map(
+                session ->
+                    new DeletedSession(
+                        session.getId(), session.getExpiresAt(), session.getPushFid()))
             .toList();
     if (loginSessionRepository.deleteAllByUserId(userId) != result.size()) {
       throw new BusinessException(CommonErrorCode.CONCURRENT_REQUEST_CONFLICT);
@@ -233,8 +242,15 @@ public class LoginSessionService implements AccessSessionValidator, PushRegistra
    *
    * @param id 삭제된 로그인 세션 ID
    * @param expiresAt 삭제 전 만료 시각(UTC)
+   * @param pushFid 삭제 전 등록된 Firebase 설치 ID
    */
-  public record DeletedSession(long id, LocalDateTime expiresAt) {}
+  public record DeletedSession(long id, LocalDateTime expiresAt, String pushFid) {
+    /** FID 원문이 로그에 노출되지 않도록 값을 마스킹한다. */
+    @Override
+    public String toString() {
+      return "DeletedSession[id=" + id + ", expiresAt=" + expiresAt + ", pushFid=******]";
+    }
+  }
 
   /**
    * 현재 유효한 세션의 푸시 등록 버전을 조회한다. FID 자체는 응답하지 않는다.
@@ -378,6 +394,10 @@ public class LoginSessionService implements AccessSessionValidator, PushRegistra
             || (previous != null
                 && now.isBefore(previous.plusSeconds(REGISTRATION_REFRESH_INTERVAL_SECONDS))))) {
       return currentVersion;
+    }
+
+    if (fid != null && installationDeletionService.isDeletionPending(fid)) {
+      throw new BusinessException(CommonErrorCode.RESOURCE_CONFLICT);
     }
 
     // 실제 등록·교체·해제는 최신 버전이 일치하면 즉시 처리한다.

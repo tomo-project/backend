@@ -41,6 +41,7 @@ class LoginSessionServiceTest {
 
   @Mock private UserRepository userRepository;
   @Mock private LoginSessionRepository loginSessionRepository;
+  @Mock private FirebaseInstallationDeletionService installationDeletionService;
   @Mock private User user;
   @Mock private LoginSession session;
 
@@ -50,7 +51,10 @@ class LoginSessionServiceTest {
   void setUp() {
     service =
         new LoginSessionService(
-            userRepository, loginSessionRepository, Clock.fixed(NOW, ZoneOffset.UTC));
+            userRepository,
+            loginSessionRepository,
+            installationDeletionService,
+            Clock.fixed(NOW, ZoneOffset.UTC));
   }
 
   @Test
@@ -328,6 +332,29 @@ class LoginSessionServiceTest {
     // then
     assertThat(version).isEqualTo(now.atOffset(ZoneOffset.UTC).toString());
     verify(loginSessionRepository).updatePushRegistration(SESSION_ID, fid, now);
+  }
+
+  @Test
+  @DisplayName("Firebase 파기가 대기 중인 설치 ID는 세션에 다시 등록하지 않는다")
+  void rejectsRegistrationWhileFirebaseDeletionIsPending() {
+    // given
+    String fid = "c123456789012345678901";
+    LocalDateTime now = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+    when(userRepository.findByIdForUpdate(USER_ID)).thenReturn(Optional.of(user));
+    when(user.getAccountStatus()).thenReturn(AccountStatus.ACTIVE);
+    when(loginSessionRepository.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(session));
+    when(session.getUserId()).thenReturn(USER_ID);
+    when(session.getExpiresAt()).thenReturn(now.plusDays(1));
+    when(installationDeletionService.isDeletionPending(fid)).thenReturn(true);
+
+    // when & then
+    assertThatThrownBy(() -> service.updatePushRegistration(USER_ID, SESSION_ID, fid, null))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.RESOURCE_CONFLICT));
+    verify(loginSessionRepository, never())
+        .updatePushRegistration(anyLong(), nullable(String.class), any());
   }
 
   @Test

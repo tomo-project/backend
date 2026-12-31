@@ -7,7 +7,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -26,6 +28,7 @@ import com.tomo.focus.service.FocusSessionOutboxDeliveryService;
 import com.tomo.focus.service.FocusSessionOutboxRetryService;
 import com.tomo.focus.service.FocusSessionOutboxScheduler;
 import com.tomo.focus.service.FocusWithdrawalService;
+import com.tomo.integration.messaging.FcmClient;
 import com.tomo.integration.redis.FocusSessionRedisClient;
 import com.tomo.notification.entity.Notification;
 import com.tomo.notification.entity.NotificationType;
@@ -43,9 +46,13 @@ import com.tomo.todo.repository.TodoRepository;
 import com.tomo.todo.service.TodoCommandService;
 import com.tomo.todo.service.TodoWithdrawalService;
 import com.tomo.todo.service.command.CreateTodoCommand;
+import com.tomo.user.entity.FirebaseInstallationDeletionStatus;
 import com.tomo.user.entity.SocialProvider;
 import com.tomo.user.entity.User;
 import com.tomo.user.exception.UserErrorCode;
+import com.tomo.user.repository.FirebaseInstallationDeletionRepository;
+import com.tomo.user.service.FirebaseInstallationDeletionScheduler;
+import com.tomo.user.service.FirebaseInstallationDeletionService;
 import com.tomo.user.service.LoginSessionService;
 import com.tomo.user.service.SocialAccountService;
 import com.tomo.user.service.UserCommandService;
@@ -100,6 +107,8 @@ class UserWithdrawalQaIntegrationTest extends UserQaSupport {
   @Autowired private NotificationRepository notificationRepository;
   @Autowired private TodoRepository todoRepository;
   @Autowired private TodoCommandService todoCommandService;
+  @Autowired private FirebaseInstallationDeletionRepository installationDeletions;
+  @Autowired private FirebaseInstallationDeletionService installationDeletionService;
 
   private ResultActions submit(TestAccount account, String body) throws Exception {
     return request(account, post(WITHDRAWAL).contentType(MediaType.APPLICATION_JSON).content(body));
@@ -212,6 +221,45 @@ class UserWithdrawalQaIntegrationTest extends UserQaSupport {
     assertDeleted(account);
     verify(oauth).postFormWithoutResponseBody(anyString(), any());
     assertRetained(otherAccount);
+  }
+
+  @Test
+  @DisplayName("#122: 탈퇴 커밋 이후 등록된 FID를 파기하고 Outbox에서 원문을 지운다")
+  void queuesFirebaseInstallationDeletionWhenUserWithdraws() throws Exception {
+    // given
+    TestAccount account = createAccount();
+    String fid = "c" + "%021d".formatted(account.sessionId());
+    jdbcTemplate.update(
+        "UPDATE login_sessions SET push_fid = ?, push_registration_updated_at = ? "
+            + "WHERE login_session_id = ?",
+        fid,
+        now(),
+        account.sessionId());
+    stubSocialIdentity("qa-" + account.userId());
+    doNothing().when(oauth).postFormWithoutResponseBody(anyString(), any());
+
+    // when
+    ResultActions response = withdraw(account);
+
+    // then
+    emptySuccess(response);
+    assertDeleted(account);
+    assertThat(installationDeletions.existsUncompletedByFid(fid)).isTrue();
+    assertThat(
+            installationDeletions.findAll().stream()
+                .filter(deletion -> deletion.getFid().equals(fid))
+                .map(deletion -> deletion.getStatus())
+                .toList())
+        .containsExactly(FirebaseInstallationDeletionStatus.PENDING);
+
+    FcmClient fcmClient = mock(FcmClient.class);
+    new FirebaseInstallationDeletionScheduler(installationDeletionService, fcmClient)
+        .processDeletions();
+
+    verify(fcmClient).deleteInstallationId(fid);
+    assertThat(installationDeletions.existsUncompletedByFid(fid)).isFalse();
+    assertThat(installationDeletions.findAll())
+        .noneMatch(deletion -> fid.equals(deletion.getFid()));
   }
 
   @Test

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -12,15 +13,20 @@ import static org.mockito.Mockito.when;
 
 import com.tomo.category.service.CategoryWithdrawalService;
 import com.tomo.common.auth.exception.AuthErrorCode;
+import com.tomo.common.auth.token.AccessTokenProvider;
 import com.tomo.common.exception.BusinessException;
 import com.tomo.common.exception.CommonErrorCode;
 import com.tomo.focus.service.FocusWithdrawalService;
+import com.tomo.integration.redis.RedisStringClient;
 import com.tomo.notification.service.NotificationWithdrawalService;
 import com.tomo.retrospective.service.RetrospectiveWithdrawalService;
 import com.tomo.todo.service.TodoWithdrawalService;
 import com.tomo.user.entity.SocialProvider;
 import com.tomo.user.exception.UserErrorCode;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +38,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
@@ -46,6 +55,7 @@ class UserWithdrawalFacadeTest {
   private static final LocalDateTime EXPIRES_AT = LocalDateTime.of(2026, 12, 5, 0, 0);
 
   @Mock private UserCommandService userCommandService;
+  @Mock private FirebaseInstallationDeletionService installationDeletionService;
   @Mock private SocialAccountService socialAccountService;
   @Mock private SocialLoginFacade socialLoginFacade;
   @Mock private LoginSessionService loginSessionService;
@@ -59,24 +69,30 @@ class UserWithdrawalFacadeTest {
   @Mock private RLock lock;
   @Mock private PlatformTransactionManager transactionManager;
   @Mock private TransactionStatus transactionStatus;
+  @Mock private StringRedisTemplate redis;
+  @Mock private ValueOperations<String, String> values;
   private UserWithdrawalFacade facade;
 
   @BeforeEach
   void setUp() {
-    facade =
-        new UserWithdrawalFacade(
-            userCommandService,
-            socialAccountService,
-            socialLoginFacade,
-            loginSessionService,
-            loginSessionFacade,
-            retrospectiveWithdrawalService,
-            focusWithdrawalService,
-            notificationWithdrawalService,
-            todoWithdrawalService,
-            categoryWithdrawalService,
-            redissonClient,
-            transactionManager);
+    facade = withdrawalFacade(loginSessionFacade);
+  }
+
+  private UserWithdrawalFacade withdrawalFacade(LoginSessionFacade sessions) {
+    return new UserWithdrawalFacade(
+        userCommandService,
+        installationDeletionService,
+        socialAccountService,
+        socialLoginFacade,
+        loginSessionService,
+        sessions,
+        retrospectiveWithdrawalService,
+        focusWithdrawalService,
+        notificationWithdrawalService,
+        todoWithdrawalService,
+        categoryWithdrawalService,
+        redissonClient,
+        transactionManager);
   }
 
   @Test
@@ -90,8 +106,9 @@ class UserWithdrawalFacadeTest {
     when(loginSessionService.invalidateAllForWithdrawal(USER_ID, SESSION_ID))
         .thenReturn(
             List.of(
-                new LoginSessionService.DeletedSession(SESSION_ID, EXPIRES_AT),
-                new LoginSessionService.DeletedSession(20L, EXPIRES_AT)));
+                new LoginSessionService.DeletedSession(
+                    SESSION_ID, EXPIRES_AT, "c123456789012345678901"),
+                new LoginSessionService.DeletedSession(20L, EXPIRES_AT, "d123456789012345678901")));
     when(focusWithdrawalService.findSessionIdsForWithdrawal(USER_ID))
         .thenReturn(List.of("session_1"));
 
@@ -105,6 +122,7 @@ class UserWithdrawalFacadeTest {
             transactionManager,
             userCommandService,
             loginSessionService,
+            installationDeletionService,
             retrospectiveWithdrawalService,
             focusWithdrawalService,
             notificationWithdrawalService,
@@ -118,6 +136,9 @@ class UserWithdrawalFacadeTest {
     order.verify(transactionManager).getTransaction(any(TransactionDefinition.class));
     order.verify(userCommandService).prepareWithdrawal(USER_ID, IDENTITY);
     order.verify(loginSessionService).invalidateAllForWithdrawal(USER_ID, SESSION_ID);
+    order
+        .verify(installationDeletionService)
+        .enqueueForWithdrawal(USER_ID, List.of("c123456789012345678901", "d123456789012345678901"));
     order.verify(focusWithdrawalService).findSessionIdsForWithdrawal(USER_ID);
     order.verify(retrospectiveWithdrawalService).deleteBySessionIds(List.of("session_1"));
     order.verify(focusWithdrawalService).deleteAllByUserId(USER_ID);
@@ -223,7 +244,10 @@ class UserWithdrawalFacadeTest {
     when(transactionManager.getTransaction(any(TransactionDefinition.class)))
         .thenReturn(transactionStatus);
     when(loginSessionService.invalidateAllForWithdrawal(USER_ID, SESSION_ID))
-        .thenReturn(List.of(new LoginSessionService.DeletedSession(SESSION_ID, EXPIRES_AT)));
+        .thenReturn(
+            List.of(
+                new LoginSessionService.DeletedSession(
+                    SESSION_ID, EXPIRES_AT, "c123456789012345678901")));
     doThrow(new IllegalStateException("Redis unavailable")).when(lock).unlock();
 
     // when
@@ -288,5 +312,49 @@ class UserWithdrawalFacadeTest {
     when(lock.isHeldByCurrentThread()).thenReturn(true);
     when(loginSessionService.isValidAccessSession(USER_ID, SESSION_ID)).thenReturn(true);
     when(userCommandService.getWithdrawalIdentity(USER_ID)).thenReturn(IDENTITY);
+  }
+
+  @Test
+  @DisplayName("탈퇴 커밋 후 첫 Redis 쓰기가 실패해도 다음 세션을 폐기하고 이미지 삭제를 요청한다")
+  void redisFailureDoesNotSkipImageCleanup() throws Exception {
+    // given
+    prepareAuthenticatedWithdrawal();
+    Clock clock = Clock.fixed(EXPIRES_AT.minusHours(1).toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
+    var tokens = new RefreshTokenService(new RedisStringClient(redis), clock);
+    var sessions =
+        new LoginSessionFacade(
+            loginSessionService,
+            tokens,
+            mock(AccessTokenProvider.class),
+            clock,
+            transactionManager,
+            redissonClient,
+            Duration.ofHours(1),
+            Duration.ofDays(7));
+    when(transactionManager.getTransaction(any(TransactionDefinition.class)))
+        .thenReturn(transactionStatus);
+    when(userCommandService.prepareWithdrawal(USER_ID, IDENTITY)).thenReturn("old-image");
+    when(loginSessionService.invalidateAllForWithdrawal(USER_ID, SESSION_ID))
+        .thenReturn(
+            List.of(
+                new LoginSessionService.DeletedSession(
+                    SESSION_ID, EXPIRES_AT, "c123456789012345678901"),
+                new LoginSessionService.DeletedSession(20L, EXPIRES_AT, "d123456789012345678901")));
+    when(redis.opsForValue()).thenReturn(values);
+    Duration ttl = Duration.ofHours(1);
+    doThrow(new RedisConnectionFailureException("test"))
+        .when(values)
+        .set("auth:refresh:session:10", "__REVOKED__", ttl);
+
+    // when
+    withdrawalFacade(sessions).withdraw(USER_ID, SESSION_ID, "code", null, "http://localhost:5173");
+
+    // then
+    InOrder order = inOrder(transactionManager, values, userCommandService, lock);
+    order.verify(transactionManager).commit(transactionStatus);
+    order.verify(values).set("auth:refresh:session:10", "__REVOKED__", ttl);
+    order.verify(values).set("auth:refresh:session:20", "__REVOKED__", ttl);
+    order.verify(userCommandService).deleteUnreferencedImage("old-image");
+    order.verify(lock).unlock();
   }
 }
